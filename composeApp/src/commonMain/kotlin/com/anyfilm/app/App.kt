@@ -137,6 +137,18 @@ fun App() {
             val event = RealtimeHub.lastEvent
             when (event?.type) {
                 RealtimeEvent.Type.Ready -> SyncService.start()
+                RealtimeEvent.Type.HistoryUpdated -> {
+                    val ownDeviceId = SharedBackendClient.currentDevice?.id
+                    if (event.sourceDeviceId.isBlank() || event.sourceDeviceId != ownDeviceId) {
+                        SyncService.pullNow()
+                    }
+                }
+                RealtimeEvent.Type.LibraryUpdated -> {
+                    val ownDeviceId = SharedBackendClient.currentDevice?.id
+                    if (event.sourceDeviceId.isBlank() || event.sourceDeviceId != ownDeviceId) {
+                        RealtimeHub.librarySyncVersion += 1
+                    }
+                }
                 RealtimeEvent.Type.NewFilm -> realtimeBanner = event
                 RealtimeEvent.Type.PlaybackConflict -> realtimeBanner = event
                 RealtimeEvent.Type.Handoff -> {
@@ -248,7 +260,7 @@ fun App() {
                     val request = PlaybackRequest(
                         title = session.title.ifBlank { known?.title ?: "Lanjutkan menonton" },
                         streamUrl = resolvedUrl,
-                        provider = if (!subjectId.isNullOrBlank()) Provider.MovieBox else Provider.Archive,
+                        provider = Provider.MovieBox,
                         subjectId = subjectId?.takeIf { it.isNotBlank() },
                         resourceId = session.resourceId ?: known?.resourceId,
                         se = se,
@@ -324,7 +336,7 @@ fun App() {
                                     PlaybackRequest(
                                         title = entry.title,
                                         streamUrl = if (freshMovieBox) "" else entry.streamUrl,
-                                        provider = if (freshMovieBox) Provider.MovieBox else Provider.Archive,
+                                        provider = Provider.MovieBox,
                                         subjectId = entry.subjectId.takeIf { it.isNotBlank() },
                                         resourceId = entry.resourceId,
                                         se = entry.se,

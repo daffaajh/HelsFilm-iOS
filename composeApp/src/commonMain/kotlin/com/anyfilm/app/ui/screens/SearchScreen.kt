@@ -41,7 +41,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.anyfilm.app.data.AppStorage
-import com.anyfilm.app.data.ArchiveApi
 import com.anyfilm.app.data.Movie
 import com.anyfilm.app.data.Provider
 import com.anyfilm.app.data.TrendingTopics
@@ -60,7 +59,6 @@ import com.anyfilm.app.theme.TextSecondary
 import com.anyfilm.app.ui.components.ChoicePill
 import com.anyfilm.app.ui.components.ErrorBlock
 import com.anyfilm.app.ui.components.LoadingBlock
-import com.anyfilm.app.ui.components.MiniPill
 import com.anyfilm.app.ui.components.NetworkImage
 import com.anyfilm.app.ui.components.SectionEyebrow
 import com.anyfilm.app.ui.components.friendlyErrorMessage
@@ -164,6 +162,33 @@ private enum class SearchSort(val label: String) {
     Newest("Terbaru"),
 }
 
+/** Category & genre filter chips: support both result filtering and 1-tap exploration. */
+private enum class ExploreChip(val label: String, val exploreQuery: String?) {
+    Semua("Semua", null),
+    Film("Film", "movie"),
+    Serial("Serial", "series"),
+    Anime("Anime", "anime"),
+    Drakor("Drakor", "korean"),
+    Action("Action", "action"),
+    Horror("Horror", "horror"),
+    SciFi("Sci-Fi", "sci-fi"),
+    Komedi("Komedi", "comedy"),
+    Year2025("2025", "2025"),
+}
+
+private fun filterResultsByChip(items: List<Movie>, chip: ExploreChip): List<Movie> = when (chip) {
+    ExploreChip.Semua -> items
+    ExploreChip.Anime -> items.filter { it.provider == Provider.AniFam }
+    ExploreChip.Film, ExploreChip.Serial -> items.filter { it.provider == Provider.MovieBox }
+    ExploreChip.Year2025 -> items.filter { it.year?.contains("2025") == true }
+    ExploreChip.Drakor,
+    ExploreChip.Action,
+    ExploreChip.Horror,
+    ExploreChip.SciFi,
+    ExploreChip.Komedi,
+    -> items
+}
+
 /**
  * Relevance keeps the order from [rankSearchResults]. Newest orders by year
  * because [Movie] carries no release date; undated titles go last.
@@ -190,9 +215,9 @@ fun SearchScreen(
     var reload by remember { mutableStateOf(0) }
     var suggestions by remember { mutableStateOf<List<Movie>>(emptyList()) }
     var history by remember { mutableStateOf(SearchHistoryStore.load()) }
-    var providerFilter by remember { mutableStateOf<Provider?>(null) }
+    var activeChip by remember { mutableStateOf(ExploreChip.Semua) }
     var sort by remember { mutableStateOf(SearchSort.Relevance) }
-    // MovieBox paging for the current query: the page already shown and whether more may exist.
+    // Catalog paging for the current query: the page already shown and whether more may exist.
     var movieBoxPage by remember { mutableStateOf(0) }
     var hasMoreMovieBox by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
@@ -228,37 +253,75 @@ fun SearchScreen(
             .take(MAX_SEARCH_SUGGESTIONS)
     }
 
-    LaunchedEffect(query, reload) {
-        if (query.length < 2) {
+    val isExploring = query.trim().length < 2 && activeChip != ExploreChip.Semua
+
+    LaunchedEffect(query, activeChip, reload) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2 && activeChip == ExploreChip.Semua) {
             results = emptyList()
             error = null
             noResults = false
             loading = false
-            providerFilter = null
             movieBoxPage = 0
             hasMoreMovieBox = false
             loadMoreError = null
             return@LaunchedEffect
         }
-        delay(450)
+        if (trimmed.length >= 2) {
+            delay(450)
+        }
         loading = true
         error = null
         noResults = false
         loadMoreError = null
-        history = SearchHistoryStore.record(query, history)
-        // Old keystrokes must not overwrite newer ones: let cancellation propagate.
-        var archiveFailure: Throwable? = null
-        var movieBoxFailure: Throwable? = null
-        val archive = try {
-            ArchiveApi.search(query)
-        } catch (c: CancellationException) {
-            throw c
-        } catch (e: Exception) {
-            archiveFailure = e
-            emptyList()
+
+        if (trimmed.length < 2) {
+            // 1-tap category exploration when search input is empty.
+            var failure: Throwable? = null
+            val explored = try {
+                when (activeChip) {
+                    ExploreChip.Film -> SharedMovieBoxClient.homeSections(2).flatMap { it.movies }
+                    ExploreChip.Serial -> SharedMovieBoxClient.homeSections(5).flatMap { it.movies }
+                    ExploreChip.Anime -> {
+                        val animeHome = runCatching { SharedAniFamClient.homeSections().flatMap { it.movies } }
+                            .getOrDefault(emptyList())
+                        if (animeHome.isNotEmpty()) animeHome
+                        else SharedMovieBoxClient.homeSections(8).flatMap { it.movies }
+                    }
+                    ExploreChip.Year2025 -> SharedMovieBoxClient.searchMovies("2025")
+                        .sortedByDescending { it.year == "2025" }
+                    else -> SharedMovieBoxClient.searchMovies(activeChip.exploreQuery ?: activeChip.label)
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                failure = e
+                emptyList()
+            }
+            results = explored.distinctBy { "${it.provider}:${it.id}" }
+            movieBoxPage = 0
+            hasMoreMovieBox = false
+            if (results.isEmpty()) {
+                if (failure != null) error = failure.message ?: "Network error" else noResults = true
+            }
+            loading = false
+            return@LaunchedEffect
         }
+
+        history = SearchHistoryStore.record(trimmed, history)
+        val effectiveQuery = when (activeChip) {
+            ExploreChip.Drakor,
+            ExploreChip.Action,
+            ExploreChip.Horror,
+            ExploreChip.SciFi,
+            ExploreChip.Komedi,
+            -> "$trimmed ${activeChip.exploreQuery}"
+            else -> trimmed
+        }
+        // Old keystrokes must not overwrite newer ones: let cancellation propagate.
+        var movieBoxFailure: Throwable? = null
         val movieBox = try {
-            SharedMovieBoxClient.searchMovies(query)
+            SharedMovieBoxClient.searchMovies(effectiveQuery)
         } catch (c: CancellationException) {
             throw c
         } catch (e: Exception) {
@@ -266,20 +329,18 @@ fun SearchScreen(
             emptyList()
         }
         val aniFam = try {
-            SharedAniFamClient.search(query)
+            SharedAniFamClient.search(effectiveQuery)
         } catch (c: CancellationException) {
             throw c
         } catch (_: Exception) {
             emptyList()
         }
-        results = rankSearchResults(query, archive + movieBox + aniFam)
+        results = rankSearchResults(trimmed, movieBox + aniFam)
         movieBoxPage = if (movieBoxFailure == null) 1 else 0
         hasMoreMovieBox = movieBoxFailure == null && movieBox.isNotEmpty()
         if (results.isEmpty()) {
-            // A failure with nothing to show is an error; a clean empty answer is "no results".
-            val failure = movieBoxFailure ?: archiveFailure
-            if (failure != null) {
-                error = failure.message ?: "Network error"
+            if (movieBoxFailure != null) {
+                error = movieBoxFailure.message ?: "Network error"
             } else {
                 noResults = true
             }
@@ -381,6 +442,26 @@ fun SearchScreen(
             )
         }
 
+        // Horizontal filter & 1-tap category exploration chips.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = Spacing.lg, vertical = Spacing.sm),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ExploreChip.entries.forEach { chip ->
+                ChoicePill(chip.label, selected = activeChip == chip) {
+                    activeChip = if (activeChip == chip && chip != ExploreChip.Semua) {
+                        ExploreChip.Semua
+                    } else {
+                        chip
+                    }
+                }
+            }
+        }
+
         if (suggestions.isNotEmpty()) {
             Column(Modifier.fillMaxWidth()) {
                 Text(
@@ -397,7 +478,7 @@ fun SearchScreen(
         }
 
         when {
-            query.length < 2 -> {
+            query.trim().length < 2 && !isExploring -> {
                 Column(
                     Modifier
                         .verticalScroll(rememberScrollState())
@@ -430,7 +511,7 @@ fun SearchScreen(
                     }
                     Spacer(Modifier.height(Spacing.md))
                     Text(
-                        text = "Ketik minimal 2 huruf untuk mencari di MovieBox, AniFam & Internet Archive.",
+                        text = "Ketik minimal 2 huruf atau pilih kategori di atas untuk menjelajah.",
                         style = EditorialType.caption,
                         color = TextSecondary,
                     )
@@ -439,34 +520,14 @@ fun SearchScreen(
 
             error != null -> ErrorBlock(error!!) { reload++ }
 
-            noResults -> NoResults(query) { query = it }
+            noResults -> NoResults(if (isExploring) activeChip.label else query) { query = it }
 
-            loading && results.isEmpty() -> LoadingBlock(label = "Mencari di MovieBox, AniFam & Archive…")
+            loading && results.isEmpty() -> LoadingBlock(
+                label = if (isExploring) "Memuat kategori ${activeChip.label}…" else "Mencari…",
+            )
 
             else -> {
-                val movieBoxCount = results.count { it.provider == Provider.MovieBox }
-                val aniFamCount = results.count { it.provider == Provider.AniFam }
-                val archiveCount = results.count { it.provider == Provider.Archive }
-                val filteredResults = if (providerFilter == null) {
-                    results
-                } else {
-                    results.filter { it.provider == providerFilter }
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = Spacing.lg, vertical = Spacing.xs),
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ChoicePill("Semua", selected = providerFilter == null) { providerFilter = null }
-                    listOf(Provider.MovieBox, Provider.AniFam, Provider.Archive).forEach { provider ->
-                        ChoicePill(provider.name, selected = providerFilter == provider) {
-                            providerFilter = provider
-                        }
-                    }
-                }
+                val filteredResults = if (isExploring) results else filterResultsByChip(results, activeChip)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -487,7 +548,12 @@ fun SearchScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "${filteredResults.size} hasil · MovieBox $movieBoxCount · AniFam $aniFamCount · Archive $archiveCount",
+                        text = if (isExploring) {
+                            "Eksplorasi ${activeChip.label} · ${filteredResults.size} hasil"
+                        } else {
+                            "${filteredResults.size} hasil" +
+                                if (activeChip != ExploreChip.Semua) " · ${activeChip.label}" else ""
+                        },
                         style = EditorialType.caption,
                         color = TextSecondary,
                     )
@@ -496,7 +562,7 @@ fun SearchScreen(
                 if (visibleResults.isEmpty()) {
                     Column(Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.lg)) {
                         Text(
-                            text = "Tidak ada hasil${providerFilter?.let { " dari ${it.name}" } ?: ""}.",
+                            text = "Tidak ada hasil untuk filter ${activeChip.label}.",
                             style = EditorialType.bodySm,
                             color = TextSecondary,
                         )
@@ -507,7 +573,8 @@ fun SearchScreen(
                             SearchResultRow(item) { onOpen(item) }
                             HorizontalDivider(color = HairlineDark)
                         }
-                        if ((providerFilter == null || providerFilter == Provider.MovieBox) &&
+                        if (!isExploring &&
+                            activeChip != ExploreChip.Anime &&
                             (hasMoreMovieBox || loadingMore || loadMoreError != null)
                         ) {
                             item {
@@ -535,7 +602,7 @@ private fun NoResults(query: String, onSuggestion: (String) -> Unit) {
         SectionEyebrow("Tidak ditemukan")
         Spacer(Modifier.height(Spacing.md))
         Text(
-            text = "\"$query\" tidak ada di MovieBox, AniFam, atau Internet Archive.",
+            text = "\"$query\" tidak ditemukan.",
             style = EditorialType.headlineSm,
             color = TextHeadline,
         )
@@ -649,8 +716,6 @@ private fun SearchSuggestionRow(item: Movie, onClick: () -> Unit) {
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        Spacer(Modifier.width(Spacing.sm))
-        MiniPill(item.provider.name)
     }
 }
 
@@ -677,15 +742,13 @@ private fun SearchResultRow(item: Movie, onClick: () -> Unit) {
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.height(Spacing.xxs))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            if (!item.year.isNullOrBlank()) {
+                Spacer(Modifier.height(Spacing.xxs))
                 Text(
-                    text = item.year ?: "—",
+                    text = item.year,
                     style = EditorialType.caption,
                     color = TextSecondary,
                 )
-                Spacer(Modifier.width(Spacing.sm))
-                MiniPill(item.provider.name)
             }
         }
         Text("›", style = EditorialType.headlineSm, color = TextSecondary)

@@ -35,6 +35,7 @@ object SyncService {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var job: Job? = null
     private var running = false
+    private val synced = mutableMapOf<String, EntrySignature>()
 
     /**
      * Starts syncing when the account is logged in; without a session it does
@@ -52,7 +53,7 @@ object SyncService {
             try {
                 // Baseline lives only for this run: a different account may log in
                 // before the next start, so nothing is trusted across runs.
-                val synced = mutableMapOf<String, EntrySignature>()
+                synced.clear()
                 pullHistory(synced)
                 pushPending(synced)
                 observeLocalChanges(synced)
@@ -71,6 +72,15 @@ object SyncService {
         running = false
         job?.cancel()
         job = null
+        synced.clear()
+    }
+
+    /** Triggers an immediate pull of remote watch history (e.g. on realtime `history_updated`). */
+    fun pullNow() {
+        if (!SharedBackendClient.isLoggedIn) return
+        scope.launch {
+            pullHistory(synced)
+        }
     }
 
     // ── Pull ─────────────────────────────────────────────────────────────────

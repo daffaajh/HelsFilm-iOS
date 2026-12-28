@@ -17,7 +17,7 @@ data class PlaybackSubtitle(
 data class PlaybackRequest(
     val title: String,
     val streamUrl: String,
-    val provider: Provider = Provider.Archive,
+    val provider: Provider = Provider.MovieBox,
     val subjectId: String? = null,
     val resourceId: String? = null,
     val se: Int = 1,

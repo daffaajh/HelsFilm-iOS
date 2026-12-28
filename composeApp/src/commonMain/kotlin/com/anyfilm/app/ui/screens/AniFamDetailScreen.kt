@@ -37,6 +37,7 @@ import com.anyfilm.app.data.Movie
 import com.anyfilm.app.data.PlaybackRequest
 import com.anyfilm.app.data.PlaybackSubtitle
 import com.anyfilm.app.data.Provider
+import com.anyfilm.app.data.RealtimeHub
 import com.anyfilm.app.data.WatchEntry
 import com.anyfilm.app.data.WatchHistory
 import com.anyfilm.app.data.backend.SharedBackendClient
@@ -141,8 +142,8 @@ fun AniFamDetailScreen(
         info = null
         episodes = emptyList()
         runCatching {
-            val id = activeMovie.id.toIntOrNull() ?: error("ID AniFam tidak valid")
-            val detail = SharedAniFamClient.detail(id) ?: error("Detail AniFam tidak ditemukan")
+            val id = activeMovie.id.toIntOrNull() ?: error("ID tayangan tidak valid")
+            val detail = SharedAniFamClient.detail(id) ?: error("Detail tayangan tidak ditemukan")
             val list = SharedAniFamClient.episodes(id).sortedBy { it.number }
             info = detail
             episodes = list
@@ -155,7 +156,7 @@ fun AniFamDetailScreen(
     }
 
     // Initial bookmark label for the title currently open (also when it changes via Related).
-    LaunchedEffect(activeMovie.id) {
+    LaunchedEffect(activeMovie.id, RealtimeHub.librarySyncVersion) {
         if (!SharedBackendClient.isLoggedIn) return@LaunchedEffect
         val targetId = activeMovie.id
         try {

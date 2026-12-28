@@ -44,6 +44,7 @@ data class RealtimeEvent(
     val posterUrl: String = "",
     val url: String = "",
     val deviceId: String = "",
+    val sourceDeviceId: String = "",
     /** Device the event came from (`handoff`), or the device targeted by `handoff-sent`. */
     val deviceName: String = "",
     /** Sender device exactly as the backend names it (`fromDeviceName` alias). */
@@ -61,7 +62,18 @@ data class RealtimeEvent(
      * [PlaybackConflict] means another device now owns the account's single
      * stream: the message is "<device> sedang menonton, silahkan keluar".
      */
-    enum class Type { Ready, NewFilm, Handoff, HandoffSent, PlaybackConflict, Presence, SessionRevoked, Unknown }
+    enum class Type {
+        Ready,
+        NewFilm,
+        Handoff,
+        HandoffSent,
+        PlaybackConflict,
+        Presence,
+        SessionRevoked,
+        LibraryUpdated,
+        HistoryUpdated,
+        Unknown,
+    }
 }
 
 /**
@@ -117,6 +129,9 @@ object RealtimeHub {
     private const val MAX_PENDING = 8
 
     var lastEvent by mutableStateOf<RealtimeEvent?>(null)
+
+    /** Incremented when another device updates the account watchlist/library. */
+    var librarySyncVersion by mutableStateOf(0L)
 
     /** True while the WebSocket is open; drives the app's online indicator. */
     var isConnected by mutableStateOf(false)
@@ -353,6 +368,8 @@ object RealtimeHub {
             "playback-conflict", "playbackconflict", "device-conflict" ->
                 RealtimeEvent.Type.PlaybackConflict
             "session-revoked", "sessionrevoked" -> RealtimeEvent.Type.SessionRevoked
+            "library-updated", "libraryupdated" -> RealtimeEvent.Type.LibraryUpdated
+            "history-updated", "historyupdated" -> RealtimeEvent.Type.HistoryUpdated
             "presence" -> RealtimeEvent.Type.Presence
             else -> RealtimeEvent.Type.Unknown
         }
@@ -374,6 +391,7 @@ object RealtimeHub {
                 .ifBlank { session?.posterUrl.orEmpty() },
             url = root.text("url", "link"),
             deviceId = root.text("deviceId", "device_id"),
+            sourceDeviceId = root.text("sourceDeviceId", "source_device_id", "deviceId", "device_id"),
             deviceName = fromDeviceName.ifBlank {
                 root.text("deviceName", "device_name", "device")
             }.ifBlank { session?.deviceName.orEmpty() },

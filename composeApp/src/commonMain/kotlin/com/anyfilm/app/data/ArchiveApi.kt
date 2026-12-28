@@ -19,10 +19,10 @@ data class Movie(
     val title: String,
     val year: String?,
     val posterUrl: String,
-    val provider: Provider = Provider.Archive,
+    val provider: Provider = Provider.MovieBox,
 )
 
-enum class Provider { Archive, MovieBox, AniFam }
+enum class Provider { MovieBox, AniFam }
 
 data class MovieDetail(
     val movie: Movie,
@@ -134,4 +134,4 @@ object ArchiveApi {    private val json = Json {
     suspend fun imageBytes(url: String): ByteArray = client.get(url).bodyAsBytes()
 }
 
-val TrendingTopics: List<String> = listOf("Dune", "Jujutsu Kaisen", "Castle", "AniFam", "Football")
+val TrendingTopics: List<String> = listOf("Dune", "Jujutsu Kaisen", "Castle", "Stranger Things", "Football")

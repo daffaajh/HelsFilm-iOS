@@ -165,6 +165,9 @@ fun PlayerScreen(
     var autoNext by remember(request) { mutableStateOf(true) }
     var autoAdvanceArmed by remember(request) { mutableStateOf(true) }
     var dismissedNextCardEp by remember(request) { mutableStateOf<Int?>(null) }
+    var dismissedSkipIntroEp by remember(request) { mutableStateOf<Int?>(null) }
+    var sleepTimerMode by remember(request) { mutableStateOf(SleepTimerMode.Off) }
+    var sleepRemainingSec by remember(request) { mutableStateOf(0) }
     var pendingSeekMs by remember(request) {
         mutableStateOf(
             WatchHistory.resumeFor(historyId, currentSe, currentEp)?.positionMs
@@ -478,7 +481,6 @@ fun PlayerScreen(
                     // Keep existing list if AniFam episodes endpoint fails.
                 }
             }
-            Provider.Archive -> Unit
         }
     }
 
@@ -576,6 +578,7 @@ fun PlayerScreen(
         autoNext = false
         autoAdvanceArmed = false
         dismissedNextCardEp = null
+        dismissedSkipIntroEp = null
         currentSe = targetSe
         currentEp = 1
         episodeNumbers = if (season.maxEp > 0) (1..season.maxEp).toList() else emptyList()
@@ -595,6 +598,7 @@ fun PlayerScreen(
         autoNext = false
         autoAdvanceArmed = false
         dismissedNextCardEp = null
+        dismissedSkipIntroEp = null
         currentEp = target
         pendingSeekMs = 0L
         selectedSubtitle = null
@@ -691,16 +695,46 @@ fun PlayerScreen(
     }
 
     LaunchedEffect(currentSe, currentEp) {
-        autoNext = true
+        autoNext = sleepTimerMode != SleepTimerMode.EndOfEpisode
         autoAdvanceArmed = true
         triedStreamUrls = emptySet()
     }
 
-    // Auto-next a couple of seconds before the episode ends.
+    // Sleep timer countdown (fixed durations pause cleanly and disable auto-next on expiry).
+    LaunchedEffect(sleepTimerMode) {
+        val durationSec = sleepTimerMode.durationSec
+        if (sleepTimerMode == SleepTimerMode.EndOfEpisode) {
+            sleepRemainingSec = 0
+            autoNext = false
+            return@LaunchedEffect
+        }
+        if (durationSec == null) {
+            sleepRemainingSec = 0
+            return@LaunchedEffect
+        }
+        sleepRemainingSec = durationSec
+        while (sleepRemainingSec > 0) {
+            delay(1_000L)
+            sleepRemainingSec = (sleepRemainingSec - 1).coerceAtLeast(0)
+        }
+        autoNext = false
+        controller.pause()
+        sleepTimerMode = SleepTimerMode.Off
+        status = "Sleep timer selesai · pemutaran dijeda"
+    }
+
+    // Auto-next a couple of seconds before the episode ends (or pause when Sleep Timer = Akhir episode).
     LaunchedEffect(controller) {
         snapshotFlow { controller.state.positionMs to controller.state.durationMs }
             .collect { (position, duration) ->
                 if (duration <= 0) return@collect
+                if (sleepTimerMode == SleepTimerMode.EndOfEpisode && position >= duration - 1_500) {
+                    autoNext = false
+                    controller.pause()
+                    sleepTimerMode = SleepTimerMode.Off
+                    status = "Sleep timer selesai di akhir episode · pemutaran dijeda"
+                    return@collect
+                }
                 if (position < duration - 3_000) {
                     autoAdvanceArmed = true
                     return@collect
@@ -976,6 +1010,28 @@ fun PlayerScreen(
             if (buffering) {
                 BufferingIndicator(Modifier.align(Alignment.Center))
             }
+            if (sleepTimerMode != SleepTimerMode.Off) {
+                val badgeText = if (sleepTimerMode == SleepTimerMode.EndOfEpisode) {
+                    "Sleep · Akhir ep"
+                } else {
+                    "Sleep · ${formatSleepRemaining(sleepRemainingSec)}"
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(Spacing.sm)
+                        .clip(PillShape)
+                        .background(Color(0xD8111318))
+                        .border(1.dp, JazeeraOrange.copy(alpha = 0.7f), PillShape)
+                        .padding(horizontal = Spacing.sm, vertical = Spacing.xxs),
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = EditorialType.caption,
+                        color = JazeeraOrange,
+                    )
+                }
+            }
             controller.state.gestureLabel?.let { label ->
                 Column(
                     modifier = Modifier
@@ -1162,6 +1218,39 @@ fun PlayerScreen(
                             )
                         }
                     }
+                }
+            }
+
+            // Floating Obsidian Cinema "Lewati Intro (+85 dtk)" pill for series intros.
+            val showSkipIntroButton = isSeriesResolved &&
+                controller.state.positionMs in 5_000L..180_000L &&
+                dismissedSkipIntroEp != currentEp &&
+                !showNextEpisodeCard &&
+                busyDeviceName == null
+            if (showSkipIntroButton) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(
+                            end = Spacing.md,
+                            bottom = if (controller.state.controlsVisible) 56.dp else Spacing.md,
+                        )
+                        .heightIn(min = 38.dp)
+                        .clip(PillShape)
+                        .background(Color(0xE8111318))
+                        .border(1.dp, Color.White.copy(alpha = 0.22f), PillShape)
+                        .clickable {
+                            controller.seekBy(85_000L)
+                            dismissedSkipIntroEp = currentEp
+                        }
+                        .padding(horizontal = Spacing.md, vertical = Spacing.xs),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Lewati Intro (+85 dtk)",
+                        style = EditorialType.button,
+                        color = Color.White,
+                    )
                 }
             }
         }
@@ -1390,6 +1479,55 @@ fun PlayerScreen(
                         speed = value
                         controller.setRate(value)
                         PlayerPrefs.saveSpeed(value)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(Spacing.md))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+            ) {
+                Text("Sleep Timer", style = EditorialType.labelBlack, color = TextSecondary)
+                if (sleepTimerMode != SleepTimerMode.Off) {
+                    Text(
+                        text = if (sleepTimerMode == SleepTimerMode.EndOfEpisode) {
+                            "Aktif · Akhir episode"
+                        } else {
+                            "Sisa ${formatSleepRemaining(sleepRemainingSec)}"
+                        },
+                        style = EditorialType.caption,
+                        color = JazeeraOrange,
+                    )
+                }
+            }
+            Spacer(Modifier.height(Spacing.xs))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                items(SleepTimerMode.entries) { mode ->
+                    ChoicePill(
+                        text = mode.label,
+                        selected = sleepTimerMode == mode,
+                    ) {
+                        sleepTimerMode = mode
+                    }
+                }
+            }
+
+            if (controller.state.audioTracks.size > 1) {
+                Spacer(Modifier.height(Spacing.lg))
+                SectionEyebrow("Track Audio")
+                Spacer(Modifier.height(Spacing.md))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                    items(controller.state.audioTracks, key = { it.id }) { track ->
+                        val label = buildString {
+                            append(track.label)
+                            if (track.language.isNotBlank() && !track.label.contains(track.language, ignoreCase = true)) {
+                                append(" (${track.language})")
+                            }
+                        }
+                        ChoicePill(text = label, selected = track.selected) {
+                            controller.selectAudioTrack(track.id)
+                        }
                     }
                 }
             }
@@ -1942,6 +2080,21 @@ private fun friendlyHandoffError(message: String?): String {
 
 private fun logBackendFailure(action: String, error: Throwable) {
     println("HelsFilm backend $action gagal: ${error.message}")
+}
+
+private enum class SleepTimerMode(val label: String, val durationSec: Int?) {
+    Off("Mati", null),
+    Min15("15 mnt", 15 * 60),
+    Min30("30 mnt", 30 * 60),
+    Min60("60 mnt", 60 * 60),
+    EndOfEpisode("Akhir episode", null),
+}
+
+private fun formatSleepRemaining(totalSeconds: Int): String {
+    val safe = totalSeconds.coerceAtLeast(0)
+    val minutes = safe / 60
+    val seconds = safe % 60
+    return "${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}"
 }
 
 private data class QualityOption(

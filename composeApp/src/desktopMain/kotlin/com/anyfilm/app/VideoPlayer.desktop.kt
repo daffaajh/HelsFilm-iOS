@@ -49,6 +49,10 @@ private class DesktopPlayerController : PlayerController {
     override fun setBackgroundAudioEnabled(enabled: Boolean) {
         // Desktop preview has no real playback to keep in the background.
     }
+
+    override fun selectAudioTrack(id: String) {
+        state.audioTracks = state.audioTracks.map { it.copy(selected = it.id == id) }
+    }
 }
 
 @Composable

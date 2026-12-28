@@ -25,7 +25,7 @@ class SearchRankingTest {
     @Test
     fun keepsProviderEntriesDistinct() {
         val items = listOf(
-            Movie("same", "Same Title", null, "", Provider.Archive),
+            Movie("same", "Same Title", null, "", Provider.AniFam),
             Movie("same", "Same Title", null, "", Provider.MovieBox),
         )
         assertEquals(2, rankSearchResults("same", items).size)

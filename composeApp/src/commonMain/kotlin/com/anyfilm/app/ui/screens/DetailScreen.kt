@@ -34,12 +34,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.anyfilm.app.data.ArchiveApi
 import com.anyfilm.app.data.DubOption
 import com.anyfilm.app.data.Movie
 import com.anyfilm.app.data.MovieDetail
 import com.anyfilm.app.data.PlaybackRequest
 import com.anyfilm.app.data.Provider
+import com.anyfilm.app.data.RealtimeHub
 import com.anyfilm.app.data.backend.SharedBackendClient
 import com.anyfilm.app.data.download.DownloadJob
 import com.anyfilm.app.data.download.DownloadStatus
@@ -128,7 +128,7 @@ fun DetailScreen(
     val scope = rememberCoroutineScope()
 
     // Initial bookmark label: is this title already in the account's watchlist?
-    LaunchedEffect(movie.id) {
+    LaunchedEffect(movie.id, RealtimeHub.librarySyncVersion) {
         if (!SharedBackendClient.isLoggedIn) return@LaunchedEffect
         try {
             val (watchlist, _) = SharedBackendClient.getLibrary()
@@ -199,12 +199,6 @@ fun DetailScreen(
                     sizeHint = playStreams.firstOrNull()?.resolutions,
                 )
             }.onSuccess { detail = it }.onFailure { error = it.message ?: "Network error" }
-        } else {
-            runCatching { ArchiveApi.detail(movie.id) }
-                .onSuccess { detail = it }
-                .onFailure { error = it.message ?: "Network error" }
-            runCatching { ArchiveApi.home() }
-                .onSuccess { list -> related = list.filter { it.id != movie.id }.take(6) }
         }
         loading = false
     }

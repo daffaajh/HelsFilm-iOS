@@ -43,12 +43,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anyfilm.app.data.AppStorage
 import com.anyfilm.app.data.Notifications
-import com.anyfilm.app.data.Provider
 import com.anyfilm.app.data.RealtimeEvent
 import com.anyfilm.app.data.RealtimeHub
 import com.anyfilm.app.data.SyncService
 import com.anyfilm.app.data.WatchHistory
 import com.anyfilm.app.data.backend.AppUpdateInfo
+import com.anyfilm.app.data.backend.ProfileDto
 import com.anyfilm.app.data.backend.SharedBackendClient
 import com.anyfilm.app.data.download.DownloadStore
 import com.anyfilm.app.data.download.PlatformFiles
@@ -80,13 +80,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-// Preferences live in AppStorage (NSUserDefaults on iOS) so they survive
-// restarts. Region and DNS keys come from the code that reads them, so the
-// picker and its consumer can never drift apart.
-private const val KEY_PROVIDER = "pref_active_provider"
-
 /** Version of this build, compared with the backend's latest version. */
-private const val CURRENT_APP_VERSION = "1.00.00"
+private const val CURRENT_APP_VERSION = "1.01.00"
 
 /** Platform string stored for devices registered by this app. */
 private const val DEVICE_PLATFORM = "ios"
@@ -96,12 +91,6 @@ private const val APNS_TOKEN_KEY = "apns_token"
 
 /** One selectable preference: the persisted value plus its Indonesian label. */
 private data class PrefOption(val value: String, val label: String)
-
-private val ProviderChoices = listOf(
-    PrefOption(Provider.MovieBox.name, "MovieBox"),
-    PrefOption(Provider.AniFam.name, "AniFam"),
-    PrefOption(Provider.Archive.name, "Archive"),
-)
 
 private val RegionChoices = listOf(
     PrefOption(DEFAULT_REGION, "Indonesia (ID)"),
@@ -242,6 +231,7 @@ fun ProfileScreen(
                 Text("›", style = EditorialType.headlineSm, color = TextSecondary)
             }
             HorizontalDivider(color = HairlineDark)
+            ViewerProfilesCard(loggedIn = loggedIn)
         }
 
         UpdateNotice()
@@ -305,16 +295,6 @@ fun ProfileScreen(
 
         // ── Player ─────────────────────────────────────────────────────────
         SmallSectionLabel("Player")
-        ChoiceSetting(
-            label = "Provider aktif",
-            storageKey = KEY_PROVIDER,
-            options = ProviderChoices,
-            default = Provider.MovieBox.name,
-            note = {
-                "Disimpan untuk fitur berikutnya; pencarian dan pemutaran saat ini " +
-                    "tetap memilih sumber otomatis per judul."
-            },
-        )
         SettingRow("Pemutar", "AVPlayer")
         SettingRow("Pindah perangkat", "Perangkat online · dukungan TV")
 
@@ -366,7 +346,7 @@ fun ProfileScreen(
 
         // ── Tentang Aplikasi ───────────────────────────────────────────────
         SmallSectionLabel("Tentang Aplikasi")
-        SettingRow("Versi", "1.00.00")
+        SettingRow("Versi", "1.01.00")
         SettingRow("Minimum iOS", "15.0")
         SettingRow("Dibuat dengan", "Compose Multiplatform")
 
@@ -1218,4 +1198,323 @@ private fun AccountTextField(
             }
         },
     )
+}
+
+/**
+ * Multi-profile switcher ("Profil Penonton") with optional 4-digit PIN verification
+ * and "+ Tambah Profil" creation dialog.
+ */
+@Composable
+private fun ViewerProfilesCard(loggedIn: Boolean) {
+    val scope = rememberCoroutineScope()
+    var profiles by remember { mutableStateOf<List<ProfileDto>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var refreshKey by remember { mutableStateOf(0) }
+    var activeProfileId by remember { mutableStateOf(SharedBackendClient.activeProfileId) }
+
+    var pendingPinProfile by remember { mutableStateOf<ProfileDto?>(null) }
+    var pinInput by remember { mutableStateOf("") }
+    var pinBusy by remember { mutableStateOf(false) }
+    var pinError by remember { mutableStateOf<String?>(null) }
+
+    var createDialogOpen by remember { mutableStateOf(false) }
+    var newName by remember { mutableStateOf("") }
+    var newIsKids by remember { mutableStateOf(false) }
+    var newPin by remember { mutableStateOf("") }
+    var createBusy by remember { mutableStateOf(false) }
+    var createError by remember { mutableStateOf<String?>(null) }
+    var deletingId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(loggedIn, refreshKey) {
+        if (!loggedIn) {
+            profiles = emptyList()
+            activeProfileId = null
+            return@LaunchedEffect
+        }
+        loading = true
+        error = null
+        try {
+            val loaded = SharedBackendClient.listProfiles()
+            profiles = loaded
+            val storedId = SharedBackendClient.activeProfileId
+            val active = loaded.firstOrNull { it.id == storedId } ?: loaded.firstOrNull()
+            if (active != null && active.id != storedId && !active.hasPin) {
+                SharedBackendClient.setActiveProfile(active)
+                activeProfileId = active.id
+            } else {
+                activeProfileId = storedId
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            error = friendlyErrorMessage(e.message.orEmpty())
+        } finally {
+            loading = false
+        }
+    }
+
+    SmallSectionLabel("Profil Penonton")
+    Column(Modifier.fillMaxWidth().padding(horizontal = Spacing.lg, vertical = Spacing.md)) {
+        val activeName = profiles.firstOrNull { it.id == activeProfileId }?.name
+            ?: SharedBackendClient.activeProfileName
+        if (!activeName.isNullOrBlank()) {
+            Text(
+                text = "Profil aktif: $activeName",
+                style = EditorialType.caption,
+                color = TextSecondary,
+            )
+            Spacer(Modifier.height(Spacing.sm))
+        }
+        if (loading && profiles.isEmpty()) {
+            Text("Memuat profil…", style = EditorialType.caption, color = TextSecondary)
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                profiles.forEach { profile ->
+                    val label = buildString {
+                        append(profile.name)
+                        if (profile.isKids) append(" · Kids")
+                        if (profile.hasPin) append(" · PIN")
+                    }
+                    ChoicePill(
+                        text = label,
+                        selected = profile.id == activeProfileId,
+                    ) {
+                        if (profile.id == activeProfileId) return@ChoicePill
+                        if (profile.hasPin) {
+                            pendingPinProfile = profile
+                            pinInput = ""
+                            pinError = null
+                        } else {
+                            SharedBackendClient.setActiveProfile(profile)
+                            activeProfileId = profile.id
+                        }
+                    }
+                }
+                DarkPill("+ Tambah Profil") {
+                    newName = ""
+                    newIsKids = false
+                    newPin = ""
+                    createError = null
+                    createDialogOpen = true
+                }
+            }
+            if (profiles.size > 1 && activeProfileId != null) {
+                val activeProfile = profiles.firstOrNull { it.id == activeProfileId }
+                if (activeProfile != null) {
+                    Spacer(Modifier.height(Spacing.sm))
+                    Text(
+                        text = if (deletingId == activeProfile.id) "Menghapus profil…" else "Hapus profil \"${activeProfile.name}\"",
+                        style = EditorialType.caption,
+                        color = LiveRed,
+                        modifier = Modifier
+                            .clickable(enabled = deletingId == null) {
+                                scope.launch {
+                                    deletingId = activeProfile.id
+                                    error = null
+                                    try {
+                                        SharedBackendClient.deleteProfile(activeProfile.id)
+                                        activeProfileId = SharedBackendClient.activeProfileId
+                                        refreshKey += 1
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (e: Exception) {
+                                        error = friendlyErrorMessage(e.message.orEmpty())
+                                    } finally {
+                                        deletingId = null
+                                    }
+                                }
+                            }
+                            .padding(vertical = Spacing.xs),
+                    )
+                }
+            }
+        }
+        error?.let { message ->
+            Spacer(Modifier.height(Spacing.xs))
+            Text(message, style = EditorialType.caption, color = LiveRed)
+        }
+    }
+    HorizontalDivider(color = HairlineDark)
+
+    val pinTarget = pendingPinProfile
+    if (pinTarget != null) {
+        AlertDialog(
+            onDismissRequest = { if (!pinBusy) pendingPinProfile = null },
+            containerColor = SurfaceDark,
+            title = {
+                Text("Masukkan PIN · ${pinTarget.name}", style = EditorialType.headlineSm, color = TextHeadline)
+            },
+            text = {
+                Column {
+                    Text(
+                        text = "Masukkan 4 digit PIN untuk beralih ke profil ini.",
+                        style = EditorialType.caption,
+                        color = TextSecondary,
+                    )
+                    Spacer(Modifier.height(Spacing.md))
+                    AccountTextField(
+                        value = pinInput,
+                        onValueChange = { value ->
+                            pinInput = value.filter { it.isDigit() }.take(4)
+                            pinError = null
+                        },
+                        placeholder = "4 digit PIN",
+                        password = true,
+                        keyboardType = KeyboardType.NumberPassword,
+                    )
+                    pinError?.let { msg ->
+                        Spacer(Modifier.height(Spacing.xs))
+                        Text(msg, style = EditorialType.caption, color = LiveRed)
+                    }
+                }
+            },
+            confirmButton = {
+                Text(
+                    text = if (pinBusy) "Memeriksa…" else "Buka",
+                    style = EditorialType.button,
+                    color = JazeeraOrange,
+                    modifier = Modifier
+                        .clickable(enabled = !pinBusy) {
+                            if (pinInput.length != 4) {
+                                pinError = "PIN harus 4 digit angka."
+                                return@clickable
+                            }
+                            scope.launch {
+                                pinBusy = true
+                                pinError = null
+                                try {
+                                    val ok = SharedBackendClient.verifyProfilePin(pinTarget.id, pinInput)
+                                    if (ok) {
+                                        SharedBackendClient.setActiveProfile(pinTarget)
+                                        activeProfileId = pinTarget.id
+                                        pendingPinProfile = null
+                                    } else {
+                                        pinError = "PIN salah. Coba lagi."
+                                    }
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (e: Exception) {
+                                    pinError = friendlyErrorMessage(e.message.orEmpty())
+                                } finally {
+                                    pinBusy = false
+                                }
+                            }
+                        }
+                        .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+                )
+            },
+            dismissButton = {
+                Text(
+                    text = "Batal",
+                    style = EditorialType.button,
+                    color = TextSecondary,
+                    modifier = Modifier
+                        .clickable(enabled = !pinBusy) { pendingPinProfile = null }
+                        .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+                )
+            },
+        )
+    }
+
+    if (createDialogOpen) {
+        AlertDialog(
+            onDismissRequest = { if (!createBusy) createDialogOpen = false },
+            containerColor = SurfaceDark,
+            title = {
+                Text("Tambah Profil", style = EditorialType.headlineSm, color = TextHeadline)
+            },
+            text = {
+                Column {
+                    AccountTextField(
+                        value = newName,
+                        onValueChange = {
+                            newName = it.take(30)
+                            createError = null
+                        },
+                        placeholder = "Nama profil",
+                    )
+                    Spacer(Modifier.height(Spacing.md))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    ) {
+                        ChoicePill("Mode Anak (Kids)", selected = newIsKids) {
+                            newIsKids = !newIsKids
+                        }
+                    }
+                    Spacer(Modifier.height(Spacing.md))
+                    AccountTextField(
+                        value = newPin,
+                        onValueChange = { value ->
+                            newPin = value.filter { it.isDigit() }.take(4)
+                            createError = null
+                        },
+                        placeholder = "PIN 4 digit (opsional)",
+                        password = true,
+                        keyboardType = KeyboardType.NumberPassword,
+                    )
+                    createError?.let { msg ->
+                        Spacer(Modifier.height(Spacing.xs))
+                        Text(msg, style = EditorialType.caption, color = LiveRed)
+                    }
+                }
+            },
+            confirmButton = {
+                Text(
+                    text = if (createBusy) "Menyimpan…" else "Simpan",
+                    style = EditorialType.button,
+                    color = JazeeraOrange,
+                    modifier = Modifier
+                        .clickable(enabled = !createBusy) {
+                            val trimmedName = newName.trim()
+                            if (trimmedName.isEmpty()) {
+                                createError = "Nama profil wajib diisi."
+                                return@clickable
+                            }
+                            if (newPin.isNotEmpty() && newPin.length != 4) {
+                                createError = "PIN harus tepat 4 digit angka (atau kosongkan)."
+                                return@clickable
+                            }
+                            scope.launch {
+                                createBusy = true
+                                createError = null
+                                try {
+                                    val created = SharedBackendClient.createProfile(
+                                        name = trimmedName,
+                                        isKids = newIsKids,
+                                        pin = newPin.takeIf { it.length == 4 },
+                                    )
+                                    SharedBackendClient.setActiveProfile(created)
+                                    activeProfileId = created.id
+                                    createDialogOpen = false
+                                    refreshKey += 1
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (e: Exception) {
+                                    createError = friendlyErrorMessage(e.message.orEmpty())
+                                } finally {
+                                    createBusy = false
+                                }
+                            }
+                        }
+                        .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+                )
+            },
+            dismissButton = {
+                Text(
+                    text = "Batal",
+                    style = EditorialType.button,
+                    color = TextSecondary,
+                    modifier = Modifier
+                        .clickable(enabled = !createBusy) { createDialogOpen = false }
+                        .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+                )
+            },
+        )
+    }
 }

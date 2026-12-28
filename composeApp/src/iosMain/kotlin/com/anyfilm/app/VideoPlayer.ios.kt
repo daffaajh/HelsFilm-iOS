@@ -161,6 +161,9 @@ private class IosPlayerController(
     /** Outgoing item kept referenced until the swap finished, then released. */
     private var retiredItem: AVPlayerItem? = null
 
+    /** Tracks the item for which audible tracks were already inspected. */
+    internal var audioTracksInspectedItem: AVPlayerItem? = null
+
     /**
      * Offscreen MPVolumeView: its slider mirrors the system media volume and
      * writing to it changes the volume, like the hardware buttons.
@@ -198,6 +201,8 @@ private class IosPlayerController(
         state.videoSize = ""
         state.errorMessage = null
         state.isPlaying = false
+        state.audioTracks = emptyList()
+        audioTracksInspectedItem = null
         player.pause()
         retiredItem = player.currentItem
         if (trimmed.isBlank()) {
@@ -260,6 +265,8 @@ private class IosPlayerController(
         state.isPlaying = false
         state.isBuffering = false
         state.durationMs = 0L
+        state.audioTracks = emptyList()
+        audioTracksInspectedItem = null
     }
 
     override fun seekTo(positionMs: Long) {
@@ -297,6 +304,42 @@ private class IosPlayerController(
     override fun setBackgroundAudioEnabled(enabled: Boolean) {
         // Background audio is driven by the playback audio session plus
         // UIBackgroundModes=audio in Info.plist; no per-player policy needed.
+    }
+
+    override fun selectAudioTrack(id: String) {
+        val index = id.toIntOrNull() ?: return
+        val item = player.currentItem ?: return
+        val characteristic = AVMediaCharacteristicAudible ?: return
+        runCatching {
+            val group = item.asset.mediaSelectionGroupForMediaCharacteristic(characteristic) ?: return
+            val options = group.options.filterIsInstance<AVMediaSelectionOption>()
+            val target = options.getOrNull(index) ?: return
+            item.selectMediaOption(target, inMediaSelectionGroup = group)
+            refreshAudioTracks(item)
+        }
+    }
+
+    internal fun refreshAudioTracks(item: AVPlayerItem) {
+        val characteristic = AVMediaCharacteristicAudible ?: return
+        val tracks = runCatching {
+            val group = item.asset.mediaSelectionGroupForMediaCharacteristic(characteristic)
+                ?: return@runCatching emptyList<AudioTrackOption>()
+            val options = group.options.filterIsInstance<AVMediaSelectionOption>()
+            val selectedOption = item.currentMediaSelection.selectedMediaOptionInMediaSelectionGroup(group)
+            options.mapIndexed { index, option ->
+                val lang = option.extendedLanguageTag.orEmpty()
+                val label = option.displayName.takeIf { it.isNotBlank() }
+                    ?: lang.ifBlank { "Track ${index + 1}" }
+                AudioTrackOption(
+                    id = index.toString(),
+                    label = label,
+                    language = lang,
+                    selected = option == selectedOption,
+                )
+            }
+        }.getOrDefault(emptyList())
+        audioTracksInspectedItem = item
+        if (state.audioTracks != tracks) state.audioTracks = tracks
     }
 
     /** Caps HLS variant selection; AVPlayer ignores this for progressive MP4. */
@@ -340,8 +383,12 @@ private fun syncState(controller: IosPlayerController) {
             ""
         }
         if (state.videoSize != videoSize) state.videoSize = videoSize
+        if (item.status == AVPlayerItemStatusReadyToPlay && controller.audioTracksInspectedItem !== item) {
+            controller.refreshAudioTracks(item)
+        }
     } else {
         if (state.durationMs != 0L) state.durationMs = 0L
+        if (state.audioTracks.isNotEmpty()) state.audioTracks = emptyList()
     }
     val isPlaying = player.rate > 0f
     if (state.isPlaying != isPlaying) state.isPlaying = isPlaying

@@ -40,6 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.anyfilm.app.data.Provider
+import com.anyfilm.app.data.RealtimeHub
 import com.anyfilm.app.data.backend.BackendLibraryItem
 import com.anyfilm.app.data.backend.BackendNotification
 import com.anyfilm.app.data.backend.SharedBackendClient
@@ -113,7 +114,7 @@ fun DownloadsScreen(
     var notificationsRefresh by remember { mutableStateOf(0) }
     var readNotificationIds by remember { mutableStateOf(emptySet<String>()) }
 
-    LaunchedEffect(tab, libraryRefresh) {
+    LaunchedEffect(tab, libraryRefresh, RealtimeHub.librarySyncVersion) {
         if (tab != DownloadsTab.Watchlist) return@LaunchedEffect
         if (!SharedBackendClient.isLoggedIn) {
             watchlist = emptyList()
@@ -633,15 +634,14 @@ private fun LibraryRow(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.height(Spacing.xxs))
-            Text(
-                text = buildString {
-                    append(item.provider.ifBlank { "Provider tidak diketahui" })
-                    if (item.year.isNotBlank()) append(" · ${item.year}")
-                },
-                style = EditorialType.caption,
-                color = TextSecondary,
-            )
+            if (item.year.isNotBlank()) {
+                Spacer(Modifier.height(Spacing.xxs))
+                Text(
+                    text = item.year,
+                    style = EditorialType.caption,
+                    color = TextSecondary,
+                )
+            }
             if (onOpen != null) {
                 Spacer(Modifier.height(Spacing.xxs))
                 Text("Buka detail", style = EditorialType.caption, color = TextPrimary)

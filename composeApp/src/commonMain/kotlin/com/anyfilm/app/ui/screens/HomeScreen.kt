@@ -34,8 +34,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.anyfilm.app.data.AppStorage
-import com.anyfilm.app.data.ArchiveApi
 import com.anyfilm.app.data.Movie
 import com.anyfilm.app.data.Provider
 import com.anyfilm.app.data.TrendingTopics
@@ -106,12 +104,6 @@ private suspend fun <T> fetch(block: suspend () -> T): Result<T> = try {
 private fun Throwable?.failureMessage(fallback: String): String? =
     this?.let { it.message?.takeIf { message -> message.isNotBlank() } ?: fallback }
 
-private fun providerLabel(provider: Provider): String = when (provider) {
-    Provider.MovieBox -> "MovieBox"
-    Provider.AniFam -> "AniFam"
-    Provider.Archive -> "Internet Archive"
-}
-
 private fun Movie.sameAs(other: Movie?): Boolean =
     other != null && provider == other.provider && id == other.id
 
@@ -123,32 +115,22 @@ fun HomeScreen(
     onResume: (WatchEntry) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    var archive by remember { mutableStateOf<List<Movie>>(emptyList()) }
     var sections by remember { mutableStateOf<List<MovieBoxSection>>(emptyList()) }
     var aniFamSections by remember { mutableStateOf<List<MovieBoxSection>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var refreshing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var archiveError by remember { mutableStateOf<String?>(null) }
     var movieBoxError by remember { mutableStateOf<String?>(null) }
     var aniFamError by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
-    // Home is personalised lightly: the provider picked in Profile leads the feed.
-    var preferredProvider by remember { mutableStateOf<Provider?>(null) }
     // Sections expanded in place ("See All"), keyed by block key so a reload keeps them.
     var expandedBlocks by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     LaunchedEffect(reload) {
-        preferredProvider = AppStorage.getString("pref_active_provider")
-            ?.let { stored -> Provider.entries.firstOrNull { it.name == stored } }
         // A refresh keeps the current feed on screen; only the first load shows the skeleton.
-        val hasContent = archive.isNotEmpty() || sections.isNotEmpty() || aniFamSections.isNotEmpty()
+        val hasContent = sections.isNotEmpty() || aniFamSections.isNotEmpty()
         if (hasContent) refreshing = true else loading = true
         error = null
-
-        val archiveResult = fetch { ArchiveApi.home() }
-        archiveError = archiveResult.exceptionOrNull().failureMessage("Internet Archive tidak merespons")
-        archiveResult.onSuccess { archive = it }
 
         val collected = mutableListOf<MovieBoxSection>()
         var movieBoxFailure: Throwable? = null
@@ -167,16 +149,16 @@ fun HomeScreen(
                     movieBoxFailure = it
                 }
         }
-        movieBoxError = movieBoxFailure.failureMessage("MovieBox tidak merespons")
+        movieBoxError = movieBoxFailure.failureMessage("Katalog utama tidak merespons")
         // A failed refresh keeps the previous rows instead of blanking the feed.
         if (collected.isNotEmpty() || failedTabs == 0) sections = collected
 
         val aniFamResult = fetch { SharedAniFamClient.homeSections() }
-        aniFamError = aniFamResult.exceptionOrNull().failureMessage("AniFam tidak merespons")
+        aniFamError = aniFamResult.exceptionOrNull().failureMessage("Katalog anime tidak merespons")
         aniFamResult.onSuccess { aniFamSections = it }
 
-        if (archive.isEmpty() && sections.isEmpty() && aniFamSections.isEmpty()) {
-            error = listOfNotNull(archiveError, movieBoxError, aniFamError).firstOrNull()
+        if (sections.isEmpty() && aniFamSections.isEmpty()) {
+            error = listOfNotNull(movieBoxError, aniFamError).firstOrNull()
         }
         loading = false
         refreshing = false
@@ -196,7 +178,7 @@ fun HomeScreen(
             TrendingStrip(TrendingTopics)
             CaptionStrip(
                 label = "Katalog",
-                text = "Film Indonesia, drama Korea, anime & film publik Internet Archive",
+                text = "Film Indonesia, drama Korea, serial & anime pilihan",
             )
 
             val history = WatchHistory.entries
@@ -222,17 +204,15 @@ fun HomeScreen(
                 else -> {
                     val hero = sections.firstOrNull()?.movies?.firstOrNull()
                         ?: aniFamSections.firstOrNull()?.movies?.firstOrNull()
-                        ?: archive.firstOrNull()
                     val latestEpisodes = aniFamSections.firstOrNull {
                         it.title.contains("latest", ignoreCase = true) ||
                             it.title.contains("episode", ignoreCase = true)
                     }
                     val notices = listOfNotNull(
-                        archiveError?.let { "Internet Archive gagal dimuat" },
                         movieBoxError?.let {
-                            if (sections.isEmpty()) "MovieBox gagal dimuat" else "Sebagian MovieBox gagal dimuat"
+                            if (sections.isEmpty()) "Katalog utama gagal dimuat" else "Sebagian katalog gagal dimuat"
                         },
-                        aniFamError?.let { "AniFam gagal dimuat" },
+                        aniFamError?.let { "Katalog anime gagal dimuat" },
                     )
 
                     if (hero != null) {
@@ -241,7 +221,7 @@ fun HomeScreen(
                             HeroStory(
                                 kicker = "Utama",
                                 title = hero.title,
-                                meta = listOfNotNull(hero.year, providerLabel(hero.provider)).joinToString(" · "),
+                                meta = hero.year.orEmpty(),
                                 posterUrl = hero.posterUrl,
                                 onClick = { onOpen(hero) },
                             )
@@ -253,14 +233,14 @@ fun HomeScreen(
                         ProviderNotice(message, onRetry = { reload++ })
                     }
 
-                    if (hero == null && sections.isEmpty() && aniFamSections.isEmpty() && archive.isEmpty()) {
+                    if (hero == null && sections.isEmpty() && aniFamSections.isEmpty()) {
                         HomeEmptyState(onRetry = { reload++ })
                     } else {
                         val blocks = buildList {
                             sections.take(9).forEachIndexed { index, section ->
                                 add(
                                     HomeBlock(
-                                        key = "moviebox:${section.title}",
+                                        key = "main:${section.title}",
                                         title = section.title,
                                         movies = section.movies,
                                         // Editorial break: one section becomes a ranked column.
@@ -275,8 +255,8 @@ fun HomeScreen(
                                 if (episodes.isNotEmpty()) {
                                     add(
                                         HomeBlock(
-                                            key = "anifam:episodes",
-                                            title = "Episode terbaru · AniFam",
+                                            key = "anime:episodes",
+                                            title = "Episode terbaru",
                                             movies = episodes,
                                             kind = HomeBlockKind.Episodes,
                                         ),
@@ -289,23 +269,13 @@ fun HomeScreen(
                                 .forEach { section ->
                                     add(
                                         HomeBlock(
-                                            key = "anifam:${section.title}",
-                                            title = "AniFam · ${section.title}",
+                                            key = "anime:${section.title}",
+                                            title = section.title,
                                             movies = section.movies,
                                         ),
                                     )
                                 }
-                            if (archive.isNotEmpty()) {
-                                add(
-                                    HomeBlock(
-                                        key = "archive",
-                                        title = "Internet Archive",
-                                        movies = archive,
-                                        railLimit = 20,
-                                    ),
-                                )
-                            }
-                        }.prioritized(preferredProvider)
+                        }
 
                         blocks.forEach { block ->
                             when (block.kind) {
@@ -386,7 +356,7 @@ private fun RailSection(
             items(railItems.take(railLimit), key = { "${it.provider}-${it.id}" }) { item ->
                 PosterCard(
                     title = item.title,
-                    meta = item.year ?: providerLabel(item.provider),
+                    meta = item.year.orEmpty(),
                     posterUrl = item.posterUrl,
                     onClick = { onOpen(item) },
                 )
@@ -427,7 +397,7 @@ private fun RankingSection(
             MostPopularRow(
                 rank = rank + 1,
                 title = item.title,
-                meta = item.year ?: providerLabel(item.provider),
+                meta = item.year.orEmpty(),
                 modifier = Modifier.padding(horizontal = Spacing.lg),
                 onClick = { onOpen(item) },
             )
@@ -452,7 +422,7 @@ private fun EpisodeSection(
     movies.forEach { item ->
         EpisodeRow(
             title = item.title,
-            meta = listOfNotNull(item.year, "AniFam").joinToString(" · "),
+            meta = item.year ?: "Episode baru",
             thumbUrl = item.posterUrl,
             modifier = Modifier.padding(horizontal = Spacing.lg),
             onClick = { onOpen(item) },
@@ -553,7 +523,7 @@ private fun GridPosterTile(
         )
         Spacer(Modifier.height(Spacing.xxs))
         Text(
-            text = item.year ?: providerLabel(item.provider),
+            text = item.year.orEmpty(),
             style = EditorialType.caption,
             color = TextSecondary,
             maxLines = 1,

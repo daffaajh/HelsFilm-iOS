@@ -6,6 +6,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.anyfilm.app.data.AppStorage
 
+/** One embedded audio track exposed by the native player (e.g. AVPlayer audible group). */
+data class AudioTrackOption(
+    val id: String,
+    val label: String,
+    val language: String,
+    val selected: Boolean,
+)
+
 /** Observable playback state shared by the platform player and the Compose controls. */
 class PlayerUiState {
     var positionMs by mutableStateOf(0L)
@@ -35,6 +43,9 @@ class PlayerUiState {
 
     /** 0 = Sesuai (Fit), 1 = Penuhi (Zoom), 2 = Regang (Fill). */
     var resizeMode by mutableStateOf(0)
+
+    /** Embedded audio tracks exposed by the active media item (empty if single/unknown). */
+    var audioTracks by mutableStateOf<List<AudioTrackOption>>(emptyList())
 }
 
 /**
@@ -78,6 +89,9 @@ interface PlayerController {
 
     /** Keeps audio playing when the app is backgrounded (iOS). No-op by default. */
     fun setBackgroundAudioEnabled(enabled: Boolean) {}
+
+    /** Selects an embedded audio track by [AudioTrackOption.id]. No-op by default. */
+    fun selectAudioTrack(id: String) {}
 }
 
 fun PlayerController.toggle() {
