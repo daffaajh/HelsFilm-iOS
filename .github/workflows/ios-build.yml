@@ -69,7 +69,7 @@ jobs:
           mkdir -p build/Payload
           cp -R build/HelsFilm.xcarchive/Products/Applications/HelsFilm.app build/Payload/
           cd build
-          zip -ry HelsFilm-v1.01.00-unsigned.ipa Payload
+          zip -ry HelsFilm-v1.02.00-unsigned.ipa Payload
 
       - name: Verify IPA contents
         run: |
@@ -84,9 +84,9 @@ jobs:
           [ "$BUNDLE_ID" = "com.helsfilm.app" ] || { echo "unexpected CFBundleIdentifier: $BUNDLE_ID"; exit 1; }
           VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")
           echo "CFBundleShortVersionString=$VERSION"
-          [ "$VERSION" = "1.01.00" ] || { echo "unexpected CFBundleShortVersionString: $VERSION"; exit 1; }
+          [ "$VERSION" = "1.02.00" ] || { echo "unexpected CFBundleShortVersionString: $VERSION"; exit 1; }
           if [ -f "$APP/AppIcon60x60@2x.png" ]; then echo "app icon: OK"; else echo "app icon: MISSING"; exit 1; fi
-          unzip -l build/HelsFilm-v1.01.00-unsigned.ipa | head -30
+          unzip -l build/HelsFilm-v1.02.00-unsigned.ipa | head -30
 
       - name: Publish IPA to GitHub Release
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -94,13 +94,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="v1.01.00"
+          TAG="v1.02.00"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" build/HelsFilm-v1.01.00-unsigned.ipa --clobber
+            gh release upload "$TAG" build/HelsFilm-v1.02.00-unsigned.ipa --clobber
           else
-            gh release create "$TAG" build/HelsFilm-v1.01.00-unsigned.ipa \
-              --title "HelsFilm iOS v1.01.00" \
-              --notes "HelsFilm iOS v1.01.00 unsigned IPA (built from ${GITHUB_SHA})." \
+            gh release create "$TAG" build/HelsFilm-v1.02.00-unsigned.ipa \
+              --title "HelsFilm iOS v1.02.00" \
+              --notes "HelsFilm iOS v1.02.00 unsigned IPA (built from ${GITHUB_SHA})." \
               --latest
           fi
 
@@ -118,8 +118,8 @@ jobs:
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: HelsFilm-v1.01.00-unsigned-ipa
-          path: build/HelsFilm-v1.01.00-unsigned.ipa
+          name: HelsFilm-v1.02.00-unsigned-ipa
+          path: build/HelsFilm-v1.02.00-unsigned.ipa
           if-no-files-found: error
 
       # Simulator smoke test reuses the checkout/toolchain above (already

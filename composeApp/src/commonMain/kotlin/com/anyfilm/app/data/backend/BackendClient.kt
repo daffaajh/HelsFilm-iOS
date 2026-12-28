@@ -564,6 +564,43 @@ class BackendClient {
         return true
     }
 
+    // ── Billing & Vouchers ──────────────────────────────────────────────────
+
+    suspend fun billingStatus(): BillingStatusDto {
+        val response = call(HttpMethod.Get, "/v1/billing/status")
+        val status = decodeBillingStatus(response.bodyAsText())
+        updateCachedUserPlan(status)
+        return status
+    }
+
+    suspend fun redeemVoucher(code: String): BillingStatusDto {
+        val response = call(HttpMethod.Post, "/v1/billing/redeem", buildJsonObject {
+            put("code", code.trim().uppercase())
+        })
+        val status = decodeBillingStatus(response.bodyAsText())
+        updateCachedUserPlan(status)
+        return status
+    }
+
+    private fun decodeBillingStatus(text: String): BillingStatusDto {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || trimmed == "null") return BillingStatusDto()
+        val element = BackendJson.parseToJsonElement(trimmed)
+        val target = (element as? JsonObject)?.get("billing") as? JsonObject ?: element
+        return BackendJson.decodeFromJsonElement(BillingStatusDto.serializer(), target)
+    }
+
+    private fun updateCachedUserPlan(status: BillingStatusDto) {
+        val current = user ?: return
+        val updated = current.copy(
+            plan = status.plan,
+            isPlus = status.isPlus,
+            planExpiresAt = status.expiresAt,
+        )
+        user = updated
+        AppStorage.putString(KEY_USER, BackendJson.encodeToString(BackendUser.serializer(), updated))
+    }
+
     // ── Notifications ───────────────────────────────────────────────────────
 
     suspend fun getNotifications(limit: Int = 50): List<BackendNotification> {

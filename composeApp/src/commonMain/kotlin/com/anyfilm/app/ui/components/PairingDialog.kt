@@ -80,6 +80,7 @@ private val TV_NAME_PRESETS = listOf(
 private enum class PairingStep {
     Scan,
     Setup,
+    PlanRejected,
     Done,
 }
 
@@ -99,6 +100,7 @@ fun PairingDialog(
     isTv: Boolean,
     onDismiss: () -> Unit,
     onPaired: (deviceName: String?) -> Unit,
+    onOpenVoucher: (() -> Unit)? = null,
 ) {
     val client = SharedBackendClient
     val loggedIn = client.isLoggedIn
@@ -112,6 +114,7 @@ fun PairingDialog(
     var tvName by remember { mutableStateOf("TV Ruang Tamu") }
     var doneDeviceName by remember { mutableStateOf<String?>(null) }
     var scanResetKey by remember { mutableIntStateOf(0) }
+    var showInlineVoucher by remember { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
 
@@ -189,9 +192,14 @@ fun PairingDialog(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = when (e) {
-                    is BackendException -> e.message?.takeIf { it.isNotBlank() } ?: "Gagal memindai QR TV. Coba lagi."
-                    else -> e.message?.takeIf { it.isNotBlank() } ?: "Pairing gagal. Coba lagi."
+                if (e is BackendException && e.code.equals("plan_required", ignoreCase = true)) {
+                    step = PairingStep.PlanRejected
+                    error = null
+                } else {
+                    error = when (e) {
+                        is BackendException -> e.message?.takeIf { it.isNotBlank() } ?: "Gagal memindai QR TV. Coba lagi."
+                        else -> e.message?.takeIf { it.isNotBlank() } ?: "Pairing gagal. Coba lagi."
+                    }
                 }
                 statusText = null
                 progress = 0
@@ -226,9 +234,14 @@ fun PairingDialog(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = when (e) {
-                    is BackendException -> e.message?.takeIf { it.isNotBlank() } ?: "Gagal menghubungkan TV. Coba lagi."
-                    else -> e.message?.takeIf { it.isNotBlank() } ?: "Pairing gagal. Coba lagi."
+                if (e is BackendException && e.code.equals("plan_required", ignoreCase = true)) {
+                    step = PairingStep.PlanRejected
+                    error = null
+                } else {
+                    error = when (e) {
+                        is BackendException -> e.message?.takeIf { it.isNotBlank() } ?: "Gagal menghubungkan TV. Coba lagi."
+                        else -> e.message?.takeIf { it.isNotBlank() } ?: "Pairing gagal. Coba lagi."
+                    }
                 }
             } finally {
                 busy = false
@@ -247,10 +260,11 @@ fun PairingDialog(
         containerColor = SurfaceDark,
         title = {
             Text(
-                text = when {
-                    done -> "Terhubung"
-                    step == PairingStep.Setup -> "Siapkan TV"
-                    else -> "Hubungkan TV"
+                text = when (step) {
+                    PairingStep.Done -> "Terhubung"
+                    PairingStep.Setup -> "Siapkan TV"
+                    PairingStep.PlanRejected -> "Ditolak — Plan Tidak Sesuai"
+                    PairingStep.Scan -> "Hubungkan TV"
                 },
                 style = EditorialType.headlineSm,
                 color = TextHeadline,
@@ -423,6 +437,60 @@ fun PairingDialog(
                         }
                     }
 
+                    PairingStep.PlanRejected -> {
+                        Box(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(CircleShape)
+                                .background(LiveRed.copy(alpha = 0.16f))
+                                .border(1.dp, LiveRed.copy(alpha = 0.45f), CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("!", style = EditorialType.headlineMd, color = LiveRed)
+                        }
+                        Spacer(Modifier.height(Spacing.md))
+                        Text(
+                            text = "Akun Anda masih Free. Upgrade ke HelsFilm Plus untuk menghubungkan perangkat TV.",
+                            style = EditorialType.bodySm,
+                            color = TextSecondary,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(Spacing.lg))
+                        Button(
+                            onClick = {
+                                if (onOpenVoucher != null) {
+                                    onOpenVoucher()
+                                } else {
+                                    showInlineVoucher = true
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = JazeeraOrange,
+                                contentColor = Ink,
+                            ),
+                        ) {
+                            Text(
+                                text = "Aktifkan Voucher Plus",
+                                style = EditorialType.button,
+                            )
+                        }
+                        Spacer(Modifier.height(Spacing.xs))
+                        OutlinedButton(
+                            onClick = { resetToScan() },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, PresetTrackColor),
+                        ) {
+                            Text(
+                                text = "Scan ulang",
+                                style = EditorialType.button,
+                                color = TextSecondary,
+                            )
+                        }
+                    }
+
                     PairingStep.Scan -> {
                         Text(
                             text = if (!loggedIn) "Masuk ke akun dulu untuk menghubungkan TV."
@@ -478,6 +546,18 @@ fun PairingDialog(
             )
         },
     )
+
+    if (showInlineVoucher) {
+        PlanVoucherDialog(
+            onDismiss = { showInlineVoucher = false },
+            onStatusUpdated = { updated ->
+                if (updated.isPlus) {
+                    showInlineVoucher = false
+                    resetToScan()
+                }
+            },
+        )
+    }
 }
 
 @Composable

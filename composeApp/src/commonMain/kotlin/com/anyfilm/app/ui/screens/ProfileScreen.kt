@@ -48,6 +48,7 @@ import com.anyfilm.app.data.RealtimeHub
 import com.anyfilm.app.data.SyncService
 import com.anyfilm.app.data.WatchHistory
 import com.anyfilm.app.data.backend.AppUpdateInfo
+import com.anyfilm.app.data.backend.BillingStatusDto
 import com.anyfilm.app.data.backend.ProfileDto
 import com.anyfilm.app.data.backend.SharedBackendClient
 import com.anyfilm.app.data.download.DownloadStore
@@ -74,6 +75,8 @@ import com.anyfilm.app.theme.TextSecondary
 import com.anyfilm.app.ui.components.ChoicePill
 import com.anyfilm.app.ui.components.DarkPill
 import com.anyfilm.app.ui.components.PairingDialog
+import com.anyfilm.app.ui.components.PlanStatusBadge
+import com.anyfilm.app.ui.components.PlanVoucherDialog
 import com.anyfilm.app.ui.components.friendlyErrorMessage
 import com.anyfilm.app.ui.formatBytes
 import kotlinx.coroutines.CancellationException
@@ -81,7 +84,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Version of this build, compared with the backend's latest version. */
-private const val CURRENT_APP_VERSION = "1.01.00"
+private const val CURRENT_APP_VERSION = "1.02.00"
 
 /** Platform string stored for devices registered by this app. */
 private const val DEVICE_PLATFORM = "ios"
@@ -117,6 +120,16 @@ fun ProfileScreen(
     var loggedIn by remember { mutableStateOf(SharedBackendClient.isLoggedIn) }
     var accountEmail by remember { mutableStateOf(SharedBackendClient.currentUser?.email.orEmpty()) }
     var showAccount by remember { mutableStateOf(false) }
+    var billingStatus by remember {
+        mutableStateOf(
+            BillingStatusDto(
+                plan = SharedBackendClient.currentUser?.plan ?: "free",
+                isPlus = SharedBackendClient.currentUser?.isPlus ?: false,
+                expiresAt = SharedBackendClient.currentUser?.planExpiresAt,
+            ),
+        )
+    }
+    var planDialogOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { DownloadStore.load() }
     val entries = DownloadStore.entries
@@ -165,13 +178,31 @@ fun ProfileScreen(
         }
     }
 
+    // Fetch billing status whenever the signed-in state changes.
+    LaunchedEffect(loggedIn) {
+        if (!loggedIn) {
+            billingStatus = BillingStatusDto()
+            return@LaunchedEffect
+        }
+        try {
+            billingStatus = SharedBackendClient.billingStatus()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Keep cached user plan if offline.
+        }
+    }
+
     if (showAccount && loggedIn) {
         AccountScreen(
             email = accountEmail,
+            billingStatus = billingStatus,
+            onBillingStatusUpdated = { billingStatus = it },
             onBack = { showAccount = false },
             onLoggedOut = {
                 loggedIn = SharedBackendClient.isLoggedIn
                 accountEmail = SharedBackendClient.currentUser?.email.orEmpty()
+                billingStatus = BillingStatusDto()
                 showAccount = false
             },
             modifier = modifier,
@@ -220,15 +251,30 @@ fun ProfileScreen(
                     .padding(horizontal = Spacing.lg, vertical = Spacing.lg),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = accountEmail.ifBlank { "Akun tanpa email" },
-                    style = EditorialType.headlineSm,
-                    color = TextHeadline,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = accountEmail.ifBlank { "Akun tanpa email" },
+                        style = EditorialType.headlineSm,
+                        color = TextHeadline,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(Spacing.xs))
+                    PlanStatusBadge(
+                        isPlus = billingStatus.isPlus,
+                        daysLeft = billingStatus.daysLeft,
+                    )
+                }
+                Spacer(Modifier.width(Spacing.sm))
                 Text("›", style = EditorialType.headlineSm, color = TextSecondary)
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Spacing.lg)
+                    .padding(bottom = Spacing.lg),
+            ) {
+                DarkPill("Beli Plan / Aktifkan Voucher") { planDialogOpen = true }
             }
             HorizontalDivider(color = HairlineDark)
             ViewerProfilesCard(loggedIn = loggedIn)
@@ -346,11 +392,19 @@ fun ProfileScreen(
 
         // ── Tentang Aplikasi ───────────────────────────────────────────────
         SmallSectionLabel("Tentang Aplikasi")
-        SettingRow("Versi", "1.01.00")
+        SettingRow("Versi", CURRENT_APP_VERSION)
         SettingRow("Minimum iOS", "15.0")
         SettingRow("Dibuat dengan", "Compose Multiplatform")
 
         Spacer(Modifier.height(Spacing.huge))
+    }
+
+    if (planDialogOpen) {
+        PlanVoucherDialog(
+            initialStatus = billingStatus,
+            onDismiss = { planDialogOpen = false },
+            onStatusUpdated = { billingStatus = it },
+        )
     }
 
     if (confirmClearDownloads) {
@@ -527,6 +581,8 @@ private data class AccountDevice(
 @Composable
 private fun AccountScreen(
     email: String,
+    billingStatus: BillingStatusDto,
+    onBillingStatusUpdated: (BillingStatusDto) -> Unit,
     onBack: () -> Unit,
     onLoggedOut: () -> Unit,
     modifier: Modifier = Modifier,
@@ -536,6 +592,7 @@ private fun AccountScreen(
     var accountEmail by remember { mutableStateOf(email.ifBlank { SharedBackendClient.currentUser?.email.orEmpty() }) }
     var currentDeviceId by remember { mutableStateOf(SharedBackendClient.currentDevice?.id) }
     var deviceName by remember { mutableStateOf(SharedBackendClient.currentDevice?.name.orEmpty()) }
+    var planDialogOpen by remember { mutableStateOf(false) }
 
     var accountBusy by remember { mutableStateOf(false) }
     var accountError by remember { mutableStateOf<String?>(null) }
@@ -719,6 +776,13 @@ private fun AccountScreen(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            Spacer(Modifier.height(Spacing.sm))
+            PlanStatusBadge(
+                isPlus = billingStatus.isPlus,
+                daysLeft = billingStatus.daysLeft,
+            )
+            Spacer(Modifier.height(Spacing.md))
+            DarkPill("Beli Plan / Aktifkan Voucher") { planDialogOpen = true }
         }
         HorizontalDivider(color = HairlineDark)
 
@@ -914,6 +978,18 @@ private fun AccountScreen(
                 pairingOpen = false
                 refreshKey += 1
             },
+            onOpenVoucher = {
+                pairingOpen = false
+                planDialogOpen = true
+            },
+        )
+    }
+
+    if (planDialogOpen) {
+        PlanVoucherDialog(
+            initialStatus = billingStatus,
+            onDismiss = { planDialogOpen = false },
+            onStatusUpdated = onBillingStatusUpdated,
         )
     }
 

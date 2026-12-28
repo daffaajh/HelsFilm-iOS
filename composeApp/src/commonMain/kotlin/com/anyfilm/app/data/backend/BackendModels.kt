@@ -5,7 +5,26 @@ import kotlinx.serialization.json.JsonObject
 
 /** Signed-in account, as returned by the backend auth endpoints. */
 @Serializable
-data class BackendUser(val id: String, val email: String, val createdAt: Long = 0)
+data class BackendUser(
+    val id: String,
+    val email: String,
+    val createdAt: Long = 0,
+    val plan: String = "free",
+    val isPlus: Boolean = false,
+    val planExpiresAt: Long? = null,
+)
+
+/** Subscription & billing status returned by `/v1/billing/status` and `/v1/billing/redeem`. */
+@Serializable
+data class BillingStatusDto(
+    val plan: String = "free",
+    val isPlus: Boolean = false,
+    val expiresAt: Long? = null,
+    val daysLeft: Int = 0,
+    val priceIdr: Int = 12000,
+    val planName: String = "HelsFilm Plus",
+    val benefits: List<String> = emptyList(),
+)
 
 /**
  * A device owned by the account; [online] comes from the backend presence hub
