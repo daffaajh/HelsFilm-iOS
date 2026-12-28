@@ -1,0 +1,212 @@
+name: iOS IPA (unsigned)
+
+on:
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - '**.md'
+      - '.gitignore'
+      - 'LICENSE'
+  pull_request:
+    branches: [ main ]
+    paths-ignore:
+      - '**.md'
+      - '.gitignore'
+      - 'LICENSE'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    # IPA + simulator smoke test share ONE macOS job on purpose: the separate
+    # macOS arm64 smoke job was repeatedly cancelled by GitHub capacity limits
+    # ("not acquired by Runner ... after multiple attempts") after 15 minutes
+    # in the queue, while this job got a runner. One runner = both checks.
+    name: Build unsigned IPA + simulator smoke test
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: iosApp
+        run: xcodegen generate
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build archive (unsigned)
+        run: |
+          chmod +x gradlew
+          xcodebuild archive \
+            -project iosApp/HelsFilm.xcodeproj \
+            -scheme HelsFilm \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath build/HelsFilm.xcarchive \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p build/Payload
+          cp -R build/HelsFilm.xcarchive/Products/Applications/HelsFilm.app build/Payload/
+          cd build
+          zip -ry HelsFilm-v1.00.00-unsigned.ipa Payload
+
+      - name: Verify IPA contents
+        run: |
+          APP=build/HelsFilm.xcarchive/Products/Applications/HelsFilm.app
+          test -x "$APP/HelsFilm" || { echo "missing executable"; exit 1; }
+          lipo -info "$APP/HelsFilm"
+          MIN=$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP/Info.plist")
+          echo "MinimumOSVersion=$MIN"
+          [ "$MIN" = "15.0" ] || { echo "unexpected MinimumOSVersion: $MIN"; exit 1; }
+          BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
+          echo "CFBundleIdentifier=$BUNDLE_ID"
+          [ "$BUNDLE_ID" = "com.helsfilm.app" ] || { echo "unexpected CFBundleIdentifier: $BUNDLE_ID"; exit 1; }
+          VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")
+          echo "CFBundleShortVersionString=$VERSION"
+          [ "$VERSION" = "1.00.00" ] || { echo "unexpected CFBundleShortVersionString: $VERSION"; exit 1; }
+          if [ -f "$APP/AppIcon60x60@2x.png" ]; then echo "app icon: OK"; else echo "app icon: MISSING"; exit 1; fi
+          unzip -l build/HelsFilm-v1.00.00-unsigned.ipa | head -30
+
+      - name: Publish IPA to GitHub Release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="v1.00.00"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" build/HelsFilm-v1.00.00-unsigned.ipa --clobber
+          else
+            gh release create "$TAG" build/HelsFilm-v1.00.00-unsigned.ipa \
+              --title "HelsFilm iOS v1.00.00" \
+              --notes "HelsFilm iOS v1.00.00 unsigned IPA (built from ${GITHUB_SHA})." \
+              --latest
+          fi
+
+      - name: Free disk space before upload
+        run: |
+          df -h
+          du -sh build/* 2>/dev/null || true
+          # The IPA is packaged and verified above; the intermediate products
+          # (Xcode DerivedData, archive, unzipped Payload) can exceed the free
+          # space left on the runner and make the artifact upload fail with
+          # "No space left on device".
+          rm -rf build/DerivedData build/HelsFilm.xcarchive build/Payload
+          df -h
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HelsFilm-v1.00.00-unsigned-ipa
+          path: build/HelsFilm-v1.00.00-unsigned.ipa
+          if-no-files-found: error
+
+      # Simulator smoke test reuses the checkout/toolchain above (already
+      # warmed up by the archive build) and runs after the IPA is uploaded.
+      - name: Build for simulator
+        run: |
+          chmod +x gradlew
+          xcodebuild \
+            -project iosApp/HelsFilm.xcodeproj \
+            -scheme HelsFilm \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -derivedDataPath build/Sim \
+            CODE_SIGNING_ALLOWED=NO \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
+            build
+
+      - name: Launch in simulator
+        run: |
+          DEVICE=$(xcrun simctl list devices available | grep -E 'iPhone 1[56]' | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+          if [ -z "$DEVICE" ]; then
+            DEVICE=$(xcrun simctl list devices available | grep -E 'iPhone' | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+          fi
+          echo "Using simulator $DEVICE"
+          xcrun simctl boot "$DEVICE" || true
+          xcrun simctl bootstatus "$DEVICE" -b
+          APP=$(find build/Sim/Build/Products/Debug-iphonesimulator -maxdepth 1 -name 'HelsFilm.app' | head -1)
+          echo "App bundle: $APP"
+          xcrun simctl install "$DEVICE" "$APP"
+          RUNNING=0
+          for attempt in 1 2; do
+            echo "Launch attempt $attempt"
+            xcrun simctl launch --terminate-running-process "$DEVICE" com.helsfilm.app > app.log 2>&1 || true
+            cat app.log
+            for i in $(seq 1 20); do
+              sleep 2
+              if xcrun simctl spawn "$DEVICE" launchctl list | grep -qi "helsfilm"; then
+                RUNNING=1
+                break 2
+              fi
+            done
+          done
+          if [ "$RUNNING" = "1" ]; then
+            # Must still be alive 10s later (guards against watchdog kills).
+            sleep 10
+            if ! xcrun simctl spawn "$DEVICE" launchctl list | grep -qi "helsfilm"; then
+              RUNNING=0
+            fi
+          fi
+          if [ "$RUNNING" = "1" ]; then
+            echo "SMOKE TEST PASSED: app is running"
+          else
+            echo "SMOKE TEST FAILED: app is not running (crashed?)"
+            echo "--- app console log ---"
+            cat app.log || true
+            echo "--- system log (HelsFilm) ---"
+            xcrun simctl spawn "$DEVICE" log show --last 2m --predicate 'process == "HelsFilm"' --style compact | tail -120 || true
+            CRASH=$(ls -t ~/Library/Logs/DiagnosticReports/HelsFilm-*.ips 2>/dev/null | head -1)
+            if [ -n "$CRASH" ]; then echo "--- crash report: $CRASH ---"; head -c 12000 "$CRASH"; fi
+            exit 1
+          fi
+
+  jvm-tests:
+    name: JVM compile + offline unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Compile desktop target and run offline tests
+        run: |
+          chmod +x gradlew
+          ./gradlew :composeApp:compileKotlinDesktop :composeApp:desktopTest \
+            --tests "com.anyfilm.app.data.subtitle.SubtitleParserTest" \
+            --tests "com.anyfilm.app.data.provider.MovieBoxModelsTest" \
+            --tests "com.anyfilm.app.data.MediaHeadersTest" \
+            --tests "com.anyfilm.app.ui.screens.SearchRankingTest" \
+            --tests "com.anyfilm.app.util.Md5Test" \
+            --console=plain
