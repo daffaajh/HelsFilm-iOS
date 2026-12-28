@@ -151,6 +151,22 @@ class SubtitleParserTest {
         assertNull(cues.cueAt(3000))
     }
 
+    @Test
+    fun hardensAgainstBomCrlfTabSettingsAndAssHtmlTags() {
+        val raw = "\uFEFFWEBVTT\r\n\r\n" +
+            "cue-1\r\n" +
+            "00:01.000 --> 00:03.500\talign:middle line:80%\r\n" +
+            "{\\an8}<font color=\"#ffff00\"><i>Halo</i> &amp; selamat datang</font>\r\n" +
+            "   \r\n" +
+            "00:04.000 --> 00:06.000 position:50%\r\n" +
+            "Baris kedua\r\n"
+
+        val cues = parseSubtitleCues(raw)
+        assertEquals(2, cues.size)
+        assertEquals(SubtitleCue(1000, 3500, "Halo & selamat datang"), cues[0])
+        assertEquals(SubtitleCue(4000, 6000, "Baris kedua"), cues[1])
+    }
+
     /** Encodes as UTF-16 with a BOM, independent of the platform charset. */
     private fun String.toUtf16(littleEndian: Boolean): ByteArray {
         val bytes = mutableListOf<Byte>()

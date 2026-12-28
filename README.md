@@ -1,8 +1,8 @@
 # HelsFilm iOS
 
-**HelsFilm for iOS** (`v1.02.00`) — streaming client built with **Compose Multiplatform** and native **AVKit / AVPlayer** playback.
+**HelsFilm for iOS** (`v1.03.00`) — streaming client built with **Compose Multiplatform** and native **AVKit / AVPlayer** playback.
 
-- **Version:** `1.02.00` (build `3`)
+- **Version:** `1.03.00` (build `4`)
 - **Bundle ID:** `com.helsfilm.app`
 - **Platforms:** iOS 15.0+ (iPhone & iPad)
 - **Languages:** Kotlin (shared UI + networking + download engine) and Swift (iOS host)
@@ -30,5 +30,5 @@ iosApp/         Swift host, Info.plist, Assets.xcassets, XcodeGen project.yml
 ## CI & Releases
 
 Pushing to `main` runs `.github/workflows/ios-build.yml`:
-- **`build-ipa` (`macos-15`):** Generates `HelsFilm.xcodeproj` via XcodeGen, builds and verifies `HelsFilm-v1.02.00-unsigned.ipa`, publishes to GitHub Release `v1.02.00`, and runs an iOS Simulator launch smoke test.
+- **`build-ipa` (`macos-15`):** Generates `HelsFilm.xcodeproj` via XcodeGen, builds and verifies `HelsFilm-v1.03.00-unsigned.ipa`, publishes to GitHub Release `v1.03.00`, and runs an iOS Simulator launch smoke test.
 - **`jvm-tests` (`ubuntu-latest`):** Compiles the desktop target and runs offline JVM unit tests (`:composeApp:desktopTest`).

@@ -119,6 +119,10 @@ fun App() {
                 realtimeBanner = null
                 return@LaunchedEffect
             }
+            launch {
+                runCatching { SharedBackendClient.billingStatus() }
+                    .onFailure { if (it is CancellationException) throw it }
+            }
             try {
                 SyncService.start()
                 RealtimeHub.start()

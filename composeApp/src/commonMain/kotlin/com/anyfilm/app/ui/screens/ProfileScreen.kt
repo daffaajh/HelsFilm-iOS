@@ -84,7 +84,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Version of this build, compared with the backend's latest version. */
-private const val CURRENT_APP_VERSION = "1.02.00"
+private const val CURRENT_APP_VERSION = "1.03.00"
 
 /** Platform string stored for devices registered by this app. */
 private const val DEVICE_PLATFORM = "ios"
@@ -162,9 +162,17 @@ fun ProfileScreen(
     LaunchedEffect(Unit) {
         while (true) {
             val nowLoggedIn = SharedBackendClient.isLoggedIn
-            val email = SharedBackendClient.currentUser?.email.orEmpty()
+            val user = SharedBackendClient.currentUser
+            val email = user?.email.orEmpty()
             if (nowLoggedIn != loggedIn) loggedIn = nowLoggedIn
             if (email != accountEmail) accountEmail = email
+            if (nowLoggedIn && user != null && (user.isPlus != billingStatus.isPlus || user.plan != billingStatus.plan)) {
+                billingStatus = billingStatus.copy(
+                    plan = user.plan,
+                    isPlus = user.isPlus,
+                    expiresAt = user.planExpiresAt,
+                )
+            }
             if (!nowLoggedIn) showAccount = false
             delay(500)
         }
@@ -978,10 +986,7 @@ private fun AccountScreen(
                 pairingOpen = false
                 refreshKey += 1
             },
-            onOpenVoucher = {
-                pairingOpen = false
-                planDialogOpen = true
-            },
+            onBillingStatusUpdated = onBillingStatusUpdated,
         )
     }
 

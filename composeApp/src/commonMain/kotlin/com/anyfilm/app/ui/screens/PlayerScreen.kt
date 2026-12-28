@@ -67,7 +67,6 @@ import com.anyfilm.app.data.mediaHeaders
 import com.anyfilm.app.data.network.isCellularNetwork
 import com.anyfilm.app.data.provider.HlsVariant
 import com.anyfilm.app.data.provider.MovieBoxDetailExtras
-import com.anyfilm.app.data.provider.MovieBoxWebClient
 import com.anyfilm.app.data.provider.SharedAniFamClient
 import com.anyfilm.app.data.provider.MovieBoxDub
 import com.anyfilm.app.data.provider.MovieBoxSeason
@@ -84,7 +83,6 @@ import com.anyfilm.app.data.provider.parsePlayInfo
 import com.anyfilm.app.data.provider.parsePlaySubtitles
 import com.anyfilm.app.data.provider.playableStreams
 import com.anyfilm.app.data.provider.resolveMovieBoxPlayback
-import com.anyfilm.app.data.provider.toPlayStream
 import com.anyfilm.app.data.subtitle.SubtitleCue
 import com.anyfilm.app.data.subtitle.cueAt
 import com.anyfilm.app.data.subtitle.parseSubtitleCues
@@ -133,6 +131,7 @@ fun PlayerScreen(
     var subtitleStreamIds by remember(request) { mutableStateOf<List<String>>(emptyList()) }
     var subtitles by remember(request) { mutableStateOf<List<MovieBoxSubtitle>>(emptyList()) }
     var selectedSubtitle by remember(request) { mutableStateOf<MovieBoxSubtitle?>(null) }
+    var userDisabledSubtitle by remember(request) { mutableStateOf(false) }
     val localSubtitleCues = remember(request) {
         request.localSubtitleFile
             .takeIf { it.isNotBlank() }
@@ -257,8 +256,8 @@ fun PlayerScreen(
             }
             val resolveSe = if (isSeriesResolved) currentSe else 0
             val resolveEp = if (isSeriesResolved) currentEp else 0
-            // Mobile → TV BFF → web → resource mirrors, invariant regardless of
-            // which contract finally yields a playable H.264 MP4.
+            // Mobile + TV BFF + web + resource mirrors resolved in parallel and
+            // merged via playableStreams() so every real resolution appears in Kualitas Video.
             val resolved = resolveMovieBoxPlayback(
                 client = client,
                 subjectId = subjectId,
@@ -268,7 +267,7 @@ fun PlayerScreen(
                 ep = resolveEp,
                 detailUrl = ex?.detailUrl,
             )
-            var ordered = resolved.streams.playableStreams()
+            val ordered = resolved.streams.playableStreams()
             streams = ordered
             subtitleStreamIds = resolved.subtitleStreamIds
             val auto = ordered.autoStream(cellular)
@@ -294,48 +293,6 @@ fun PlayerScreen(
                     hlsVariants = playlist?.let { parseHlsVariants(it, chosen.url) } ?: emptyList()
                 } else {
                     hlsVariants = emptyList()
-                }
-            }
-            // Full resolution discovery: merge streams from BFF playInfo, web resolvePlay,
-            // and resourceMirrors whenever higher resolutions (up to 4K/2160p) are missing,
-            // without delaying initial playback.
-            if (ordered.none { it.resolution >= 2160 }) {
-                val extraWeb = runCatchingCancellable {
-                    SharedMovieBoxWebClient.resolvePlay(
-                        subjectId = subjectId,
-                        title = request.title,
-                        detailUrl = ex?.detailUrl,
-                        se = resolveSe,
-                        ep = resolveEp,
-                    )?.streams?.map { s ->
-                        PlayStream(
-                            format = "MP4",
-                            url = s.url,
-                            resolutions = s.resolution.toString(),
-                            size = s.size,
-                            id = s.id,
-                            codecName = s.codecName,
-                            signCookie = MovieBoxWebClient.WEB_MEDIA_COOKIE,
-                        )
-                    }.orEmpty()
-                }.getOrDefault(emptyList())
-                val extraMirrors = runCatchingCancellable {
-                    client.resourceMirrors(subjectId, se = resolveSe, ep = resolveEp)
-                        .map { it.toPlayStream() }
-                }.getOrDefault(emptyList())
-                if (extraWeb.isNotEmpty() || extraMirrors.isNotEmpty()) {
-                    val mergedStreams = (ordered + extraWeb + extraMirrors).playableStreams()
-                    if (mergedStreams.isNotEmpty()) {
-                        ordered = mergedStreams
-                        streams = mergedStreams
-                        if (streamUrl.isBlank()) {
-                            val fallbackChoice = mergedStreams.autoStream(cellular) ?: mergedStreams.firstOrNull()
-                            if (fallbackChoice != null && fallbackChoice.url.isNotBlank()) {
-                                streamUrl = fallbackChoice.url
-                                streamCookie = fallbackChoice.signCookie.ifBlank { request.cookie }
-                            }
-                        }
-                    }
                 }
             }
             val seeded = request.initialSubtitles.map { MovieBoxSubtitle(lanName = it.label, url = it.url) }
@@ -497,6 +454,14 @@ fun PlayerScreen(
         } else {
             status = "Stream ini audio-only dan tidak ada alternatif."
         }
+    }
+
+    // Auto-select Indonesian subtitle (fallback English, then first available)
+    // unless the user explicitly tapped "Off".
+    LaunchedEffect(subtitles, userDisabledSubtitle) {
+        if (request.localSubtitleFile.isNotBlank()) return@LaunchedEffect
+        if (subtitles.isEmpty() || selectedSubtitle != null || userDisabledSubtitle) return@LaunchedEffect
+        selectedSubtitle = preferredAutoSubtitle(subtitles)
     }
 
     // Load the selected subtitle file and turn it into timed cues.
@@ -1637,18 +1602,21 @@ fun PlayerScreen(
             }
 
             if (subtitles.isNotEmpty()) {
+                val distinctSubtitles = remember(subtitles) { subtitles.distinctBy { it.url } }
                 Spacer(Modifier.height(Spacing.lg))
                 SectionEyebrow("Subtitle")
                 Spacer(Modifier.height(Spacing.md))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                    item {
+                    item(key = "subtitle_off") {
                         ChoicePill("Off", selected = selectedSubtitle == null) {
+                            userDisabledSubtitle = true
                             selectedSubtitle = null
                             cues = emptyList()
                         }
                     }
-                    items(subtitles, key = { it.url }) { sub ->
+                    items(distinctSubtitles, key = { it.url }) { sub ->
                         ChoicePill(sub.label, selected = selectedSubtitle?.url == sub.url) {
+                            userDisabledSubtitle = false
                             selectedSubtitle = sub
                         }
                     }
@@ -1774,12 +1742,24 @@ fun PlayerScreen(
                     items(distinctDubs, key = { it.subjectId }) { dub ->
                         ChoicePill(dub.label, selected = dub.subjectId == activeSubjectId) {
                             if (dub.subjectId != activeSubjectId) {
+                                val currentPos = controller.state.positionMs.takeIf { it > 0L }
+                                    ?: lastPositionMs.takeIf { it > 0L }
+                                    ?: pendingSeekMs
+                                if (currentPos > 0L) pendingSeekMs = currentPos
+                                triedStreamUrls = emptySet()
                                 activeSubjectId = dub.subjectId
                                 activeResourceId = null
                                 streams = emptyList()
                                 subtitles = emptyList()
-                                selectedSubtitle = null
-                                cues = emptyList()
+                                if (!userDisabledSubtitle) {
+                                    selectedSubtitle = null
+                                    cues = emptyList()
+                                } else {
+                                    selectedSubtitle = null
+                                    cues = emptyList()
+                                }
+                                status = "Memuat audio ${dub.label}…"
+                                loadError = null
                             }
                         }
                     }
@@ -2004,6 +1984,23 @@ private fun EpisodeRow(number: Int, current: Boolean, onClick: () -> Unit) {
         )
     }
     HorizontalDivider(color = HairlineDark)
+}
+
+private fun preferredAutoSubtitle(subtitles: List<MovieBoxSubtitle>): MovieBoxSubtitle? {
+    val distinct = subtitles.distinctBy { it.url }
+    val indonesian = distinct.firstOrNull { sub ->
+        val lan = sub.lan.trim().lowercase()
+        lan == "id" || lan == "ind" || lan.startsWith("id-") ||
+            sub.label.contains("indo", ignoreCase = true)
+    }
+    if (indonesian != null) return indonesian
+    val english = distinct.firstOrNull { sub ->
+        val lan = sub.lan.trim().lowercase()
+        lan == "en" || lan == "eng" || lan.startsWith("en-") ||
+            sub.label.contains("english", ignoreCase = true) ||
+            sub.label.equals("eng", ignoreCase = true)
+    }
+    return english ?: distinct.firstOrNull()
 }
 
 private fun mergeDubOptions(current: List<DubOption>, extrasDubs: List<MovieBoxDub>): List<DubOption> {

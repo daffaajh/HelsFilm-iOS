@@ -8,7 +8,7 @@ data class SubtitleCue(
 )
 
 // Compiled once: these used to be rebuilt for every block/cue while parsing.
-private val BLANK_LINE_RUN = Regex("\n{2,}")
+private val BLANK_LINE_RUN = Regex("\n[ \t]*\n+")
 private val HTML_TAG = Regex("<[^>]+>")
 private val ASS_OVERRIDE_BLOCK = Regex("\\{\\\\[^}]*}")
 private val ASS_BRACE_BLOCK = Regex("\\{[^}]*}")
@@ -51,7 +51,7 @@ private fun normalizeSubtitleText(raw: String): String {
     }
     if ('\u0000' in text) text = text.replace("\u0000", "")
     return text
-        .removePrefix("\uFEFF")
+        .trimStart('\uFEFF')
         .replace("\r\n", "\n")
         .replace('\r', '\n')
 }
@@ -95,20 +95,29 @@ private fun parseTimedCues(text: String): List<SubtitleCue> {
         val lines = block.trim('\n').lines()
         if (lines.isEmpty()) continue
         val first = lines.first().trim()
-        if (first.startsWith("WEBVTT") || first.startsWith("NOTE") || first.startsWith("STYLE") ||
-            first.startsWith("REGION") || first.startsWith("[")
+        if (first.startsWith("WEBVTT", ignoreCase = true) ||
+            first.startsWith("NOTE", ignoreCase = true) ||
+            first.startsWith("STYLE", ignoreCase = true) ||
+            first.startsWith("REGION", ignoreCase = true) ||
+            first.startsWith("[")
         ) continue
         if (lines.any { it.trimStart().startsWith("Dialogue:", ignoreCase = true) }) continue
-        val timingIndex = if (lines.first().contains("-->")) 0 else 1
-        if (timingIndex >= lines.size) continue
+        val timingIndex = lines.indexOfFirst { it.contains("-->") }
+        if (timingIndex < 0) continue
         val timing = lines[timingIndex]
         val arrow = timing.indexOf("-->")
         if (arrow < 0) continue
         val start = parseTime(timing.substring(0, arrow).trim())
-        val end = parseTime(timing.substring(arrow + 3).trim().substringBefore(' ').trim())
+        val endRaw = timing.substring(arrow + 3).trim()
+            .split(HORIZONTAL_SPACE_RUN, limit = 2)
+            .firstOrNull()
+            .orEmpty()
+        val end = parseTime(endRaw)
         val body = lines.drop(timingIndex + 1).joinToString("\n").trim()
         if (start < 0 || end <= start || body.isEmpty()) continue
-        cues.add(SubtitleCue(start, end, cleanCueText(body)))
+        val cleaned = cleanCueText(body)
+        if (cleaned.isEmpty()) continue
+        cues.add(SubtitleCue(start, end, cleaned))
     }
     return cues
 }
@@ -145,15 +154,28 @@ private fun cleanCueText(text: String): String = text
     .replace(ASS_OVERRIDE_BLOCK, "")
     .replace(FORCED_LINE_BREAK, "\n")
     .replace(HARD_SPACE, " ")
+    .replace("&nbsp;", " ", ignoreCase = true)
+    .replace("&amp;", "&", ignoreCase = true)
+    .replace("&lt;", "<", ignoreCase = true)
+    .replace("&gt;", ">", ignoreCase = true)
+    .replace("&quot;", "\"", ignoreCase = true)
+    .replace("&#39;", "'")
     .replace(HORIZONTAL_SPACE_RUN, " ")
-    .trim()
+    .lines()
+    .map { it.trim() }
+    .filter { it.isNotEmpty() }
+    .joinToString("\n")
 
 private fun cleanAssText(text: String): String = text
     .replace(ASS_BRACE_BLOCK, "")
+    .replace(HTML_TAG, "")
     .replace(FORCED_LINE_BREAK, "\n")
     .replace(HARD_SPACE, " ")
     .replace(HORIZONTAL_SPACE_RUN, " ")
-    .trim()
+    .lines()
+    .map { it.trim() }
+    .filter { it.isNotEmpty() }
+    .joinToString("\n")
 
 private fun decodeSubtitleText(bytes: ByteArray): String = when {
     bytes.hasPrefix(0xEF, 0xBB, 0xBF) -> decodeUtf8OrLatin1(bytes, 3)

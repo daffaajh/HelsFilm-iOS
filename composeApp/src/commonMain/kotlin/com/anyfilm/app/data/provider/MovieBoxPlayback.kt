@@ -1,6 +1,8 @@
 package com.anyfilm.app.data.provider
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 
 private const val MAX_SUBTITLE_STREAM_IDS = 4
 
@@ -54,9 +56,10 @@ fun collectSubtitleStreamIds(mobileRaw: String, tvRaw: String): List<String> {
 }
 
 /**
- * Resolves one MovieBox play session across the mobile BFF, the TV BFF and the
- * public web contract, falling back to `/resource/v2` mirrors last. Keeps the
- * mobile play-info raw payload for inline subtitles.
+ * Resolves one MovieBox play session in parallel across the mobile BFF, TV BFF,
+ * public web contract, and `/resource/v2` mirrors, then merges every real
+ * playable resolution cleanly via [playableStreams]. Keeps the mobile play-info
+ * raw payload for inline subtitles.
  */
 suspend fun resolveMovieBoxPlayback(
     client: MovieBoxClient,
@@ -67,23 +70,31 @@ suspend fun resolveMovieBoxPlayback(
     ep: Int = 0,
     detailUrl: String? = null,
     webClient: MovieBoxWebClient = SharedMovieBoxWebClient,
-): MovieBoxPlayback {
+): MovieBoxPlayback = coroutineScope {
     val rid = resourceId ?: attempt { client.detailExtras(subjectId).resourceId }
-        ?: return MovieBoxPlayback(emptyList())
-    val mobileRaw = client.playInfo(subjectId, rid, se = se, ep = ep)
+        ?: return@coroutineScope MovieBoxPlayback(emptyList())
+
+    val mobileDeferred = async {
+        attempt { client.playInfo(subjectId, rid, se = se, ep = ep) }.orEmpty()
+    }
+    val tvDeferred = async {
+        attempt { client.tvPlayInfo(subjectId, se = se, ep = ep) }.orEmpty()
+    }
+    val webDeferred = async {
+        attempt { webClient.resolvePlay(subjectId, title, detailUrl, se = se, ep = ep) }
+    }
+    val mirrorsDeferred = async {
+        attempt { client.resourceMirrors(subjectId, se = se, ep = ep) }.orEmpty()
+    }
+
+    val mobileRaw = mobileDeferred.await()
     val info = parsePlayInfo(mobileRaw)
     val mobile = (info?.let { data -> data.streams.ifEmpty { data.streamList } } ?: emptyList()).playableStreams()
 
-    // The TV BFF returns full progressive H.264 resources while mobile often has DASH only.
-    val tvRaw = attempt { client.tvPlayInfo(subjectId, se = se, ep = ep) }.orEmpty()
+    val tvRaw = tvDeferred.await()
     val tv = parseTvPlayStreams(tvRaw).playableStreams()
 
-    // Only ask the (slow, rate-limited) web contract when no H.264 is available yet.
-    val web = if (mobile.none { it.isH264 } && tv.none { it.isH264 }) {
-        attempt { webClient.resolvePlay(subjectId, title, detailUrl, se = se, ep = ep) }
-    } else {
-        null
-    }
+    val web = webDeferred.await()
     val webStreams = web?.streams?.map { stream ->
         PlayStream(
             format = "MP4",
@@ -94,20 +105,21 @@ suspend fun resolveMovieBoxPlayback(
             codecName = stream.codecName,
             signCookie = MovieBoxWebClient.WEB_MEDIA_COOKIE,
         )
-    }.orEmpty()
+    }.orEmpty().playableStreams()
 
-    val mirrors = if (mobile.isEmpty() && tv.isEmpty() && webStreams.isEmpty()) {
-        attempt { client.resourceMirrors(subjectId, se = se, ep = ep) }
-            .orEmpty()
-            .map { it.toPlayStream() }
-            .playableStreams()
-    } else {
-        emptyList()
-    }
+    val mirrors = mirrorsDeferred.await()
+        .map { it.toPlayStream() }
+        .playableStreams()
 
-    val ordered = orderPlaybackCandidates(mobile = mobile, web = webStreams, tv = tv, mirrors = mirrors)
-    return MovieBoxPlayback(
-        streams = ordered,
+    val merged = orderPlaybackCandidates(
+        mobile = mobile,
+        web = webStreams,
+        tv = tv,
+        mirrors = mirrors,
+    ).playableStreams()
+
+    MovieBoxPlayback(
+        streams = merged,
         subtitleStreamIds = collectSubtitleStreamIds(mobileRaw, tvRaw),
         mobilePlayInfoRaw = mobileRaw,
     )

@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.anyfilm.app.data.backend.BackendException
+import com.anyfilm.app.data.backend.BillingStatusDto
 import com.anyfilm.app.data.backend.SharedBackendClient
 import com.anyfilm.app.theme.EditorialType
 import com.anyfilm.app.theme.Ink
@@ -101,6 +102,7 @@ fun PairingDialog(
     onDismiss: () -> Unit,
     onPaired: (deviceName: String?) -> Unit,
     onOpenVoucher: (() -> Unit)? = null,
+    onBillingStatusUpdated: (BillingStatusDto) -> Unit = {},
 ) {
     val client = SharedBackendClient
     val loggedIn = client.isLoggedIn
@@ -551,6 +553,7 @@ fun PairingDialog(
         PlanVoucherDialog(
             onDismiss = { showInlineVoucher = false },
             onStatusUpdated = { updated ->
+                onBillingStatusUpdated(updated)
                 if (updated.isPlus) {
                     showInlineVoucher = false
                     resetToScan()
