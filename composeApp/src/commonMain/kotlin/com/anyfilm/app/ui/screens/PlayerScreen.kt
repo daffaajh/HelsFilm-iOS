@@ -30,6 +30,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -62,6 +64,7 @@ import com.anyfilm.app.data.backend.BackendDevice
 import com.anyfilm.app.data.backend.BackendException
 import com.anyfilm.app.data.backend.BackendHistoryItem
 import com.anyfilm.app.data.backend.SharedBackendClient
+import com.anyfilm.app.data.backend.WatchPartyRoomDto
 import com.anyfilm.app.data.download.PlatformFiles
 import com.anyfilm.app.data.mediaHeaders
 import com.anyfilm.app.data.network.isCellularNetwork
@@ -105,6 +108,7 @@ import com.anyfilm.app.toggle
 import com.anyfilm.app.ui.components.ChoicePill
 import com.anyfilm.app.ui.components.DarkPill
 import com.anyfilm.app.ui.components.ErrorBlock
+import com.anyfilm.app.ui.components.PlanVoucherDialog
 import com.anyfilm.app.ui.components.SectionEyebrow
 import com.anyfilm.app.ui.components.friendlyErrorMessage
 import kotlinx.coroutines.CancellationException
@@ -206,6 +210,14 @@ fun PlayerScreen(
     var pickerError by remember(request) { mutableStateOf<String?>(null) }
     var switchBusy by remember(request) { mutableStateOf(false) }
     var switchError by remember(request) { mutableStateOf<String?>(null) }
+    var isPlus by remember { mutableStateOf(SharedBackendClient.currentUser?.isPlus == true) }
+    var plusDialogOpen by remember(request) { mutableStateOf(false) }
+    var watchPartyOpen by remember(request) { mutableStateOf(false) }
+    var watchPartyRoom by remember(request) { mutableStateOf<WatchPartyRoomDto?>(null) }
+    var watchPartyIsHost by remember(request) { mutableStateOf(false) }
+    var watchPartyCodeInput by remember(request) { mutableStateOf("") }
+    var watchPartyBusy by remember(request) { mutableStateOf(false) }
+    var watchPartyError by remember(request) { mutableStateOf<String?>(null) }
     // Only realtime events newer than the moment this player opened count.
     val playerOpenSeq = remember(request) { RealtimeHub.lastEvent?.seq ?: 0L }
 
@@ -813,11 +825,84 @@ fun PlayerScreen(
             switchError = null
             pickerOpen = false
             leavePlayer()
+            return@LaunchedEffect
+        }
+        if (event.type == RealtimeEvent.Type.WatchPartySync) {
+            val activeRoom = watchPartyRoom ?: return@LaunchedEffect
+            if (event.roomCode.isNotBlank() && !event.roomCode.equals(activeRoom.code, ignoreCase = true)) {
+                return@LaunchedEffect
+            }
+            event.memberCount?.let { count ->
+                watchPartyRoom = activeRoom.copy(memberCount = count.coerceAtLeast(1))
+            }
+            val fromSelf = !currentId.isNullOrBlank() &&
+                (event.sourceDeviceId == currentId || event.deviceId == currentId)
+            if (fromSelf) return@LaunchedEffect
+            when (event.action.lowercase()) {
+                "play" -> {
+                    event.positionMs?.takeIf { it >= 0L }?.let { controller.seekTo(it) }
+                    controller.play()
+                    status = "Watch Party · Play disinkronkan"
+                }
+                "pause" -> {
+                    event.positionMs?.takeIf { it >= 0L }?.let { controller.seekTo(it) }
+                    controller.pause()
+                    status = "Watch Party · Pause disinkronkan"
+                }
+                "seek" -> {
+                    event.positionMs?.takeIf { it >= 0L }?.let { controller.seekTo(it) }
+                    status = "Watch Party · Posisi disinkronkan"
+                }
+            }
+            return@LaunchedEffect
+        }
+        if (event.type == RealtimeEvent.Type.RemoteControl) {
+            if (event.targetDeviceId.isNotBlank() && event.targetDeviceId != currentId) {
+                return@LaunchedEffect
+            }
+            when (event.command.lowercase()) {
+                "play_pause", "toggle" -> controller.toggle()
+                "play" -> controller.play()
+                "pause" -> controller.pause()
+                "seek_back" -> controller.seekBy(event.positionMs ?: -10_000L)
+                "seek_forward" -> controller.seekBy(event.positionMs ?: 10_000L)
+                "prev_episode" -> prevEpisode?.let { goToEpisode(it) }
+                "next_episode" -> nextEpisode?.let { goToEpisode(it) }
+            }
+        }
+    }
+
+    fun emitWatchPartySync(action: String, positionMs: Long = controller.state.positionMs) {
+        val room = watchPartyRoom ?: return
+        scope.launch {
+            try {
+                SharedBackendClient.syncWatchParty(
+                    code = room.code,
+                    action = action,
+                    positionMs = positionMs.coerceAtLeast(0L),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logBackendFailure("watch-party-sync", e)
+            }
         }
     }
 
     DisposableEffect(Unit) {
         onDispose {
+            val activePartyCode = watchPartyRoom?.code
+            if (!activePartyCode.isNullOrBlank()) {
+                GlobalScope.launch {
+                    try {
+                        SharedBackendClient.leaveWatchParty(activePartyCode)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        logBackendFailure("watch-party-leave", e)
+                    }
+                }
+            }
             // Only release a session this screen owns: after a 409 the stream
             // belongs to another device and must not be stopped from here.
             if (!backendSessionActive) return@onDispose
@@ -975,26 +1060,49 @@ fun PlayerScreen(
             if (buffering) {
                 BufferingIndicator(Modifier.align(Alignment.Center))
             }
-            if (sleepTimerMode != SleepTimerMode.Off) {
-                val badgeText = if (sleepTimerMode == SleepTimerMode.EndOfEpisode) {
-                    "Sleep · Akhir ep"
-                } else {
-                    "Sleep · ${formatSleepRemaining(sleepRemainingSec)}"
-                }
-                Box(
+            if (sleepTimerMode != SleepTimerMode.Off || watchPartyRoom != null) {
+                Row(
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(Spacing.sm)
-                        .clip(PillShape)
-                        .background(Color(0xD8111318))
-                        .border(1.dp, JazeeraOrange.copy(alpha = 0.7f), PillShape)
-                        .padding(horizontal = Spacing.sm, vertical = Spacing.xxs),
+                        .padding(Spacing.sm),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
                 ) {
-                    Text(
-                        text = badgeText,
-                        style = EditorialType.caption,
-                        color = JazeeraOrange,
-                    )
+                    if (sleepTimerMode != SleepTimerMode.Off) {
+                        val badgeText = if (sleepTimerMode == SleepTimerMode.EndOfEpisode) {
+                            "Sleep · Akhir ep"
+                        } else {
+                            "Sleep · ${formatSleepRemaining(sleepRemainingSec)}"
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(PillShape)
+                                .background(Color(0xD8111318))
+                                .border(1.dp, JazeeraOrange.copy(alpha = 0.7f), PillShape)
+                                .padding(horizontal = Spacing.sm, vertical = Spacing.xxs),
+                        ) {
+                            Text(
+                                text = badgeText,
+                                style = EditorialType.caption,
+                                color = JazeeraOrange,
+                            )
+                        }
+                    }
+                    watchPartyRoom?.let { room ->
+                        Box(
+                            modifier = Modifier
+                                .clip(PillShape)
+                                .background(Color(0xD8111318))
+                                .border(1.dp, JazeeraOrange.copy(alpha = 0.7f), PillShape)
+                                .clickable { watchPartyOpen = true }
+                                .padding(horizontal = Spacing.sm, vertical = Spacing.xxs),
+                        ) {
+                            Text(
+                                text = "Party · ${room.code} · ${room.memberCount}",
+                                style = EditorialType.caption,
+                                color = JazeeraOrange,
+                            )
+                        }
+                    }
                 }
             }
             controller.state.gestureLabel?.let { label ->
@@ -1205,8 +1313,12 @@ fun PlayerScreen(
                         .background(Color(0xE8111318))
                         .border(1.dp, Color.White.copy(alpha = 0.22f), PillShape)
                         .clickable {
-                            controller.seekBy(85_000L)
-                            dismissedSkipIntroEp = currentEp
+                            if (!isPlus) {
+                                plusDialogOpen = true
+                            } else {
+                                controller.seekBy(85_000L)
+                                dismissedSkipIntroEp = currentEp
+                            }
                         }
                         .padding(horizontal = Spacing.md, vertical = Spacing.xs),
                     contentAlignment = Alignment.Center,
@@ -1330,12 +1442,24 @@ fun PlayerScreen(
                 horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TransportButton("−10s") { controller.seekBy(-10_000) }
+                TransportButton("−10s") {
+                    val target = (controller.state.positionMs - 10_000L).coerceAtLeast(0L)
+                    controller.seekBy(-10_000)
+                    emitWatchPartySync("seek", target)
+                }
                 TransportButton(
                     label = if (controller.state.isPlaying) "Pause" else "Play",
                     emphasized = true,
-                ) { controller.toggle() }
-                TransportButton("+10s") { controller.seekBy(10_000) }
+                ) {
+                    val nextAction = if (controller.state.isPlaying) "pause" else "play"
+                    controller.toggle()
+                    emitWatchPartySync(nextAction, controller.state.positionMs)
+                }
+                TransportButton("+10s") {
+                    val target = controller.state.positionMs + 10_000L
+                    controller.seekBy(10_000)
+                    emitWatchPartySync("seek", target)
+                }
             }
             Spacer(Modifier.height(Spacing.xs))
             // Row 2: timeline and output route.
@@ -1353,7 +1477,11 @@ fun PlayerScreen(
                     Slider(
                         value = (controller.state.positionMs.toFloat() / duration).coerceIn(0f, 1f),
                         onValueChange = { fraction ->
-                            controller.seekTo((fraction.coerceIn(0f, 1f) * duration).toLong().coerceIn(0L, duration))
+                            val targetPos = (fraction.coerceIn(0f, 1f) * duration).toLong().coerceIn(0L, duration)
+                            controller.seekTo(targetPos)
+                        },
+                        onValueChangeFinished = {
+                            emitWatchPartySync("seek", controller.state.positionMs)
                         },
                         modifier = Modifier.weight(1f).padding(horizontal = Spacing.sm),
                     )
@@ -1392,8 +1520,25 @@ fun PlayerScreen(
                         ChoicePill("Auto next", selected = autoNext) { autoNext = !autoNext }
                     }
                 }
+                item {
+                    ChoicePill(
+                        text = watchPartyRoom?.let { "Party · ${it.code}" } ?: "Watch Party",
+                        selected = watchPartyRoom != null,
+                    ) {
+                        watchPartyError = null
+                        watchPartyOpen = true
+                    }
+                }
                 if (inIntro && introEnd != null) {
-                    item { DarkPill("Lewati intro") { controller.seekTo(introEnd * 1000L) } }
+                    item {
+                        DarkPill("Lewati intro") {
+                            if (!isPlus) {
+                                plusDialogOpen = true
+                            } else {
+                                controller.seekTo(introEnd * 1000L)
+                            }
+                        }
+                    }
                 }
                 if (isSeriesResolved || seasons.isNotEmpty() || episodeNumbers.isNotEmpty()) {
                     item {
@@ -1473,7 +1618,11 @@ fun PlayerScreen(
                         text = mode.label,
                         selected = sleepTimerMode == mode,
                     ) {
-                        sleepTimerMode = mode
+                        if (mode != SleepTimerMode.Off && !isPlus) {
+                            plusDialogOpen = true
+                        } else {
+                            sleepTimerMode = mode
+                        }
                     }
                 }
             }
@@ -1912,6 +2061,206 @@ fun PlayerScreen(
                             .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
                     )
                 },
+            )
+        }
+
+        if (watchPartyOpen) {
+            val activeRoom = watchPartyRoom
+            AlertDialog(
+                onDismissRequest = { if (!watchPartyBusy) watchPartyOpen = false },
+                containerColor = SurfaceDark,
+                title = {
+                    Text(
+                        text = if (activeRoom != null) "Watch Party · ${activeRoom.code}" else "Watch Party",
+                        style = EditorialType.headlineSm,
+                        color = TextHeadline,
+                    )
+                },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    ) {
+                        if (activeRoom != null) {
+                            Text(
+                                text = "${if (watchPartyIsHost) "Host" else "Peserta"} · ${activeRoom.memberCount} peserta terhubung",
+                                style = EditorialType.caption,
+                                color = JazeeraOrange,
+                            )
+                            Text(
+                                text = "Bagikan kode ${activeRoom.code} ke teman untuk menonton bareng secara sinkron.",
+                                style = EditorialType.bodySm,
+                                color = TextSecondary,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                            ) {
+                                DarkPill("Sync Play") {
+                                    controller.play()
+                                    emitWatchPartySync("play", controller.state.positionMs)
+                                }
+                                DarkPill("Sync Pause") {
+                                    controller.pause()
+                                    emitWatchPartySync("pause", controller.state.positionMs)
+                                }
+                                DarkPill("Sync Posisi") {
+                                    emitWatchPartySync("seek", controller.state.positionMs)
+                                }
+                            }
+                            HorizontalDivider(color = HairlineDark)
+                            DarkPill(if (watchPartyBusy) "Keluar…" else "Keluar Room") {
+                                if (watchPartyBusy) return@DarkPill
+                                scope.launch {
+                                    watchPartyBusy = true
+                                    watchPartyError = null
+                                    try {
+                                        SharedBackendClient.leaveWatchParty(activeRoom.code)
+                                        watchPartyRoom = null
+                                        watchPartyIsHost = false
+                                        watchPartyOpen = false
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        watchPartyError = friendlyErrorMessage(e.message.orEmpty())
+                                    } finally {
+                                        watchPartyBusy = false
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "Nonton bareng dengan sinkronisasi Play, Pause, dan Seek secara realtime.",
+                                style = EditorialType.bodySm,
+                                color = TextSecondary,
+                            )
+                            Text(
+                                text = "BUAT ROOM (HELSFILM PLUS)",
+                                style = EditorialType.labelBlack,
+                                color = TextHeadline,
+                            )
+                            DarkPill(if (watchPartyBusy) "Membuat…" else "Buat Room Watch Party") {
+                                if (watchPartyBusy) return@DarkPill
+                                if (!SharedBackendClient.isLoggedIn) {
+                                    watchPartyError = "Masuk dulu di Profile untuk membuat room Watch Party."
+                                    return@DarkPill
+                                }
+                                if (!isPlus) {
+                                    watchPartyOpen = false
+                                    plusDialogOpen = true
+                                    return@DarkPill
+                                }
+                                scope.launch {
+                                    watchPartyBusy = true
+                                    watchPartyError = null
+                                    try {
+                                        val created = SharedBackendClient.createWatchParty(
+                                            title = request.title,
+                                            subjectId = activeSubjectId.orEmpty(),
+                                            se = currentSe,
+                                            ep = currentEp,
+                                            positionMs = controller.state.positionMs,
+                                        )
+                                        watchPartyRoom = created
+                                        watchPartyIsHost = true
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        watchPartyError = friendlyErrorMessage(e.message.orEmpty())
+                                    } finally {
+                                        watchPartyBusy = false
+                                    }
+                                }
+                            }
+                            HorizontalDivider(color = HairlineDark)
+                            Text(
+                                text = "GABUNG ROOM (SEMUA PLAN)",
+                                style = EditorialType.labelBlack,
+                                color = TextHeadline,
+                            )
+                            OutlinedTextField(
+                                value = watchPartyCodeInput,
+                                onValueChange = { raw ->
+                                    watchPartyCodeInput = raw.filter { it.isLetterOrDigit() }.uppercase().take(6)
+                                    watchPartyError = null
+                                },
+                                placeholder = {
+                                    Text("Kode 6 karakter (mis. A1B2C3)", style = EditorialType.bodySm, color = TextSecondary)
+                                },
+                                singleLine = true,
+                                enabled = !watchPartyBusy,
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = TextHeadline,
+                                    unfocusedTextColor = TextHeadline,
+                                    focusedBorderColor = JazeeraOrange,
+                                    unfocusedBorderColor = Graphite,
+                                    cursorColor = JazeeraOrange,
+                                ),
+                            )
+                            DarkPill(if (watchPartyBusy) "Bergabung…" else "Gabung Room") {
+                                if (watchPartyBusy) return@DarkPill
+                                if (!SharedBackendClient.isLoggedIn) {
+                                    watchPartyError = "Masuk dulu di Profile untuk bergabung ke Watch Party."
+                                    return@DarkPill
+                                }
+                                val code = watchPartyCodeInput.trim().uppercase()
+                                if (code.length != 6) {
+                                    watchPartyError = "Masukkan kode room 6 karakter."
+                                    return@DarkPill
+                                }
+                                scope.launch {
+                                    watchPartyBusy = true
+                                    watchPartyError = null
+                                    try {
+                                        val joined = SharedBackendClient.joinWatchParty(code)
+                                        watchPartyRoom = joined
+                                        watchPartyIsHost = false
+                                        watchPartyCodeInput = ""
+                                        if (joined.positionMs > 0L) {
+                                            controller.seekTo(joined.positionMs)
+                                        }
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        watchPartyError = friendlyErrorMessage(e.message.orEmpty())
+                                    } finally {
+                                        watchPartyBusy = false
+                                    }
+                                }
+                            }
+                        }
+                        if (watchPartyBusy) {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth().height(Spacing.xxs),
+                                color = JazeeraOrange,
+                                trackColor = Graphite,
+                            )
+                        }
+                        watchPartyError?.let { msg ->
+                            Text(msg, style = EditorialType.caption, color = LiveRed)
+                        }
+                    }
+                },
+                confirmButton = {
+                    Text(
+                        text = "Tutup",
+                        style = EditorialType.button,
+                        color = TextSecondary,
+                        modifier = Modifier
+                            .clickable(enabled = !watchPartyBusy) { watchPartyOpen = false }
+                            .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+                    )
+                },
+            )
+        }
+
+        if (plusDialogOpen) {
+            PlanVoucherDialog(
+                onDismiss = { plusDialogOpen = false },
+                onStatusUpdated = { isPlus = it.isPlus },
             )
         }
     }

@@ -36,18 +36,25 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.anyfilm.app.data.Movie
 import com.anyfilm.app.data.Provider
+import com.anyfilm.app.data.RealtimeHub
 import com.anyfilm.app.data.TrendingTopics
 import com.anyfilm.app.data.WatchEntry
 import com.anyfilm.app.data.WatchHistory
+import com.anyfilm.app.data.WatchlistEpisodeTracker
+import com.anyfilm.app.data.backend.BackendLibraryItem
+import com.anyfilm.app.data.backend.SharedBackendClient
 import com.anyfilm.app.data.provider.MovieBoxSection
 import com.anyfilm.app.data.provider.SharedAniFamClient
 import com.anyfilm.app.data.provider.SharedMovieBoxClient
+import com.anyfilm.app.data.provider.parseSeasons
+import com.anyfilm.app.theme.BadgeShape
 import com.anyfilm.app.theme.CanvasDark
 import com.anyfilm.app.theme.CardShape
 import com.anyfilm.app.theme.EditorialType
 import com.anyfilm.app.theme.Graphite
 import com.anyfilm.app.theme.HairlineDark
 import com.anyfilm.app.theme.JazeeraOrange
+import com.anyfilm.app.theme.Paper
 import com.anyfilm.app.theme.Slate
 import com.anyfilm.app.theme.Spacing
 import com.anyfilm.app.theme.SurfaceHigher
@@ -66,6 +73,8 @@ import com.anyfilm.app.ui.components.PosterCard
 import com.anyfilm.app.ui.components.SectionEyebrow
 import com.anyfilm.app.ui.components.TrendingStrip
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 
 /** Tabs on the MovieBox BFF: 2 = film, 5 = serial, 8 = anime, 29 = Indonesia. */
 private val HomeTabs = listOf(2, 5, 8, 29)
@@ -125,6 +134,38 @@ fun HomeScreen(
     var reload by remember { mutableStateOf(0) }
     // Sections expanded in place ("See All"), keyed by block key so a reload keeps them.
     var expandedBlocks by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var watchlist by remember { mutableStateOf<List<BackendLibraryItem>>(emptyList()) }
+    var newEpisodeIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    LaunchedEffect(reload, RealtimeHub.librarySyncVersion) {
+        if (!SharedBackendClient.isLoggedIn) {
+            watchlist = emptyList()
+            newEpisodeIds = emptySet()
+            return@LaunchedEffect
+        }
+        val items = fetch { SharedBackendClient.getLibrary().first }.getOrDefault(emptyList())
+        watchlist = items
+        val updatedNewIds = mutableSetOf<String>()
+        items.take(8).forEach { item ->
+            val seen = WatchlistEpisodeTracker.seenEpisodeCount(item.id)
+            if (seen <= 0) return@forEach
+            val rawCount = listOf("totalEpisodes", "episodeCount", "epCount", "latestEpisode", "seNum")
+                .firstNotNullOfOrNull { key -> (item.raw[key] as? JsonPrimitive)?.intOrNull }
+                ?: 0
+            val currentTotal = if (rawCount > 0) {
+                rawCount
+            } else if (!item.provider.equals("AniFam", ignoreCase = true)) {
+                fetch { parseSeasons(SharedMovieBoxClient.seasonInfo(item.id)).sumOf { it.maxEp } }
+                    .getOrDefault(0)
+            } else {
+                0
+            }
+            if (WatchlistEpisodeTracker.hasNewEpisodes(item.id, currentTotal)) {
+                updatedNewIds.add(item.id)
+            }
+        }
+        newEpisodeIds = updatedNewIds
+    }
 
     LaunchedEffect(reload) {
         // A refresh keeps the current feed on screen; only the first load shows the skeleton.
@@ -194,6 +235,41 @@ fun HomeScreen(
                 ) {
                     items(history.take(10), key = { it.key }) { entry ->
                         ResumeCard(entry) { onResume(entry) }
+                    }
+                }
+            }
+
+            if (watchlist.isNotEmpty()) {
+                Column(Modifier.padding(horizontal = Spacing.lg)) {
+                    Spacer(Modifier.height(Spacing.xxl))
+                    SectionEyebrow("Watchlist")
+                    Spacer(Modifier.height(Spacing.lg))
+                }
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.md),
+                    contentPadding = PaddingValues(horizontal = Spacing.lg),
+                ) {
+                    items(watchlist.take(15), key = { "wl_${it.id}" }) { item ->
+                        WatchlistCard(
+                            item = item,
+                            hasNewEpisode = item.id in newEpisodeIds,
+                            onClick = {
+                                val provider = if (item.provider.equals("AniFam", ignoreCase = true)) {
+                                    Provider.AniFam
+                                } else {
+                                    Provider.MovieBox
+                                }
+                                onOpen(
+                                    Movie(
+                                        id = item.id,
+                                        title = item.title.ifBlank { "Tanpa judul" },
+                                        posterUrl = item.posterUrl,
+                                        provider = provider,
+                                        year = item.year.takeIf { it.isNotBlank() },
+                                    ),
+                                )
+                            },
+                        )
                     }
                 }
             }
@@ -630,6 +706,56 @@ private fun HomeEmptyState(onRetry: () -> Unit, modifier: Modifier = Modifier) {
         )
         Spacer(Modifier.height(Spacing.lg))
         DarkPill("Muat ulang", onClick = onRetry)
+    }
+}
+
+/** Watchlist card: 2:3 poster with optional "EP BARU" badge when newer episodes exist. */
+@Composable
+private fun WatchlistCard(
+    item: BackendLibraryItem,
+    hasNewEpisode: Boolean,
+    onClick: () -> Unit,
+) {
+    Column(Modifier.width(132.dp).clickable(onClick = onClick)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(CardShape).background(SurfaceHigher)) {
+            if (item.posterUrl.isNotBlank()) {
+                NetworkImage(item.posterUrl, Modifier.fillMaxSize(), contentDescription = item.title)
+            }
+            if (hasNewEpisode) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(Spacing.xs)
+                        .clip(BadgeShape)
+                        .background(JazeeraOrange)
+                        .padding(horizontal = Spacing.xs, vertical = Spacing.xxs),
+                ) {
+                    Text(
+                        text = "EP BARU",
+                        style = EditorialType.labelBlack,
+                        color = Paper,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(Spacing.sm))
+        Text(
+            text = item.title.ifBlank { "Tanpa judul" },
+            style = EditorialType.headlineSm,
+            color = TextHeadline,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (item.year.isNotBlank()) {
+            Spacer(Modifier.height(Spacing.xxs))
+            Text(
+                text = item.year,
+                style = EditorialType.caption,
+                color = TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

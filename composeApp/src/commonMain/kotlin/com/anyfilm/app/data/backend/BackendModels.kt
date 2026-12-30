@@ -37,6 +37,19 @@ data class BackendDevice(
     val platform: String,
     val online: Boolean = false,
     val supportsTv: Boolean = false,
+    val activeTitle: String? = null,
+)
+
+/** Watch Party room state returned by create/join endpoints. */
+@Serializable
+data class WatchPartyRoomDto(
+    val code: String = "",
+    val title: String = "",
+    val subjectId: String = "",
+    val se: Int = 1,
+    val ep: Int = 1,
+    val positionMs: Long = 0L,
+    val memberCount: Int = 1,
 )
 
 /** Result of a successful login/register: the user plus the two tokens. */

@@ -84,7 +84,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Version of this build, compared with the backend's latest version. */
-private const val CURRENT_APP_VERSION = "1.03.00"
+private const val CURRENT_APP_VERSION = "1.04.01"
+
+/** Persistence key for Smart Downloads (Wi-Fi only, Plus). */
+private const val SMART_DOWNLOADS_WIFI_KEY = "smart_downloads_wifi"
 
 /** Platform string stored for devices registered by this app. */
 private const val DEVICE_PLATFORM = "ios"
@@ -354,6 +357,43 @@ fun ProfileScreen(
 
         // ── Info Penyimpanan ───────────────────────────────────────────────
         SmallSectionLabel("Info Penyimpanan")
+        var smartDownloadsWifi by remember {
+            mutableStateOf(AppStorage.getString(SMART_DOWNLOADS_WIFI_KEY) == "true")
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Spacing.lg, vertical = Spacing.md),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Smart Downloads (Wi-Fi)", style = EditorialType.headlineSm, color = TextHeadline)
+                Spacer(Modifier.height(Spacing.xxs))
+                Text(
+                    text = if (billingStatus.isPlus) {
+                        "Unduh otomatis episode berikutnya saat terhubung Wi-Fi"
+                    } else {
+                        "Khusus HelsFilm Plus · unduh otomatis episode berikutnya di Wi-Fi"
+                    },
+                    style = EditorialType.caption,
+                    color = TextSecondary,
+                )
+            }
+            Spacer(Modifier.width(Spacing.sm))
+            ChoicePill(
+                text = if (smartDownloadsWifi && billingStatus.isPlus) "Aktif" else "Nonaktif",
+                selected = smartDownloadsWifi && billingStatus.isPlus,
+            ) {
+                if (!billingStatus.isPlus) {
+                    planDialogOpen = true
+                } else {
+                    val next = !smartDownloadsWifi
+                    smartDownloadsWifi = next
+                    AppStorage.putString(SMART_DOWNLOADS_WIFI_KEY, next.toString())
+                }
+            }
+        }
+        HorizontalDivider(color = HairlineDark)
         SettingRow("Download tersimpan", "${entries.size} judul · ${formatBytes(totalBytes)}")
         if (active.isNotEmpty()) {
             SettingRow("Unduhan berjalan", "${active.size} aktif")
@@ -579,6 +619,8 @@ private data class AccountDevice(
     val name: String,
     val platform: String,
     val online: Boolean,
+    val supportsTv: Boolean = false,
+    val activeTitle: String? = null,
 )
 
 /**
@@ -610,6 +652,10 @@ private fun AccountScreen(
     var refreshKey by remember { mutableStateOf(0) }
     var confirmDeleteAccount by remember { mutableStateOf(false) }
     var pairingOpen by remember { mutableStateOf(false) }
+    var remoteTarget by remember { mutableStateOf<AccountDevice?>(null) }
+    var remoteBusy by remember { mutableStateOf(false) }
+    var remoteStatus by remember { mutableStateOf<String?>(null) }
+    var remoteError by remember { mutableStateOf<String?>(null) }
 
     var currentPasswordInput by remember { mutableStateOf("") }
     var newPasswordInput by remember { mutableStateOf("") }
@@ -736,6 +782,8 @@ private fun AccountScreen(
                     name = device.name.ifBlank { "Perangkat" },
                     platform = device.platform,
                     online = device.online,
+                    supportsTv = device.supportsTv,
+                    activeTitle = device.activeTitle?.takeIf { it.isNotBlank() },
                 )
             }
         } catch (cancelled: CancellationException) {
@@ -861,6 +909,15 @@ private fun AccountScreen(
                 AccountDeviceRow(
                     device = device,
                     isCurrent = isCurrent,
+                    onRemoteTv = if (!isCurrent && device.online && device.supportsTv) {
+                        {
+                            remoteTarget = device
+                            remoteStatus = null
+                            remoteError = null
+                        }
+                    } else {
+                        null
+                    },
                     onLogout = if (isCurrent) null else {
                         {
                             if (!accountBusy) {
@@ -995,6 +1052,97 @@ private fun AccountScreen(
             initialStatus = billingStatus,
             onDismiss = { planDialogOpen = false },
             onStatusUpdated = onBillingStatusUpdated,
+        )
+    }
+
+    val activeRemote = remoteTarget
+    if (activeRemote != null) {
+        fun sendCommand(command: String, label: String, valueMs: Long? = null) {
+            if (remoteBusy) return
+            scope.launch {
+                remoteBusy = true
+                remoteError = null
+                remoteStatus = null
+                try {
+                    SharedBackendClient.sendRemoteCommand(
+                        targetDeviceId = activeRemote.id,
+                        command = command,
+                        valueMs = valueMs,
+                    )
+                    remoteStatus = "Perintah \"$label\" terkirim ke ${activeRemote.name}."
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    remoteError = friendlyErrorMessage(error.message.orEmpty())
+                } finally {
+                    remoteBusy = false
+                }
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { if (!remoteBusy) remoteTarget = null },
+            containerColor = SurfaceDark,
+            title = {
+                Column {
+                    Text(
+                        text = "Remote TV · ${activeRemote.name}",
+                        style = EditorialType.headlineSm,
+                        color = TextHeadline,
+                    )
+                    if (!activeRemote.activeTitle.isNullOrBlank()) {
+                        Spacer(Modifier.height(Spacing.xxs))
+                        Text(
+                            text = "Sedang memutar: ${activeRemote.activeTitle}",
+                            style = EditorialType.caption,
+                            color = JazeeraOrange,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    ) {
+                        DarkPill("-10s") { sendCommand("seek_back", "-10s", -10_000L) }
+                        DarkPill("Play / Pause") { sendCommand("play_pause", "Play/Pause") }
+                        DarkPill("+10s") { sendCommand("seek_forward", "+10s", 10_000L) }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    ) {
+                        DarkPill("Prev Ep") { sendCommand("prev_episode", "Prev Ep") }
+                        DarkPill("Next Ep") { sendCommand("next_episode", "Next Ep") }
+                    }
+                    if (remoteBusy) {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().height(Spacing.xxs),
+                            color = JazeeraOrange,
+                            trackColor = Graphite,
+                        )
+                    }
+                    remoteStatus?.let { msg ->
+                        Text(msg, style = EditorialType.caption, color = Success)
+                    }
+                    remoteError?.let { msg ->
+                        Text(msg, style = EditorialType.caption, color = LiveRed)
+                    }
+                }
+            },
+            confirmButton = {
+                Text(
+                    text = "Tutup",
+                    style = EditorialType.button,
+                    color = TextSecondary,
+                    modifier = Modifier
+                        .clickable(enabled = !remoteBusy) { remoteTarget = null }
+                        .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+                )
+            },
         )
     }
 
@@ -1202,6 +1350,7 @@ private fun UpdateNotice() {
 private fun AccountDeviceRow(
     device: AccountDevice,
     isCurrent: Boolean,
+    onRemoteTv: (() -> Unit)? = null,
     onLogout: (() -> Unit)?,
 ) {
     Row(
@@ -1233,6 +1382,26 @@ private fun AccountDeviceRow(
                 },
                 style = EditorialType.caption,
                 color = if (device.online) Success else TextSecondary,
+            )
+            if (!device.activeTitle.isNullOrBlank()) {
+                Text(
+                    text = "Sedang memutar: ${device.activeTitle}",
+                    style = EditorialType.caption,
+                    color = JazeeraOrange,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (onRemoteTv != null) {
+            Spacer(Modifier.width(Spacing.sm))
+            Text(
+                text = "Remote TV",
+                style = EditorialType.button,
+                color = JazeeraOrange,
+                modifier = Modifier
+                    .clickable(onClick = onRemoteTv)
+                    .padding(horizontal = Spacing.xs, vertical = Spacing.xxs),
             )
         }
         if (onLogout != null) {
